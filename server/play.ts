@@ -133,6 +133,14 @@ export class Play {
     return { now: this.now(), deck: this.deck };
   }
 
+  canContinue(tableId: string, userId: string): boolean {
+    const row = this.db.prepare(`SELECT tables.game FROM tables JOIN seats ON seats.table_id = tables.id
+      WHERE tables.id = ? AND tables.closed_at IS NULL AND seats.user_id = ?`).get(tableId, userId);
+    if (typeof row?.game !== 'string') return false;
+    const game: Game = JSON.parse(row.game);
+    return !game.paused && (game.hand !== null || game.nextHandAt !== null);
+  }
+
   private load(tableId: string): { row: TableRow; state: TableState } {
     // Row shapes mirror the STRICT schema in db.ts.
     const row = this.db.prepare('SELECT host_id, closed_at, version, settings, game FROM tables WHERE id = ?').get(tableId) as TableRow | undefined;

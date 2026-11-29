@@ -116,7 +116,8 @@ export function App() {
     const onPop = () => setRoute(parseRoute(location.pathname));
     addEventListener('popstate', onPop);
     if (state !== 'not-member') {
-      api<{ user: User }>('/api/session')
+      const sessionPath = initial.name === 'table' ? `/api/session?tableId=${initial.tableId}` : '/api/session';
+      api<{ user: User }>(sessionPath)
         .then(({ user: me }) => {
           setUser(me);
           setAuth('signed-in');

@@ -8,12 +8,21 @@ import type { Fluxer, Member } from './fluxer.ts';
 export interface Session {
   hash: string;
   user: Member;
+  expiresAt: number;
 }
 
 const FLOW_SECONDS = 300;
 const MAX_SESSIONS = 10_000;
 const MAX_USED_FLOWS = 4096;
 const MEMBER_TTL_MS = 30_000;
+const MEMBER_RETRY_MS = 5_000;
+const MEMBER_GRACE_MS = 5 * 60_000;
+const MAX_MEMBERSHIP_CHECKS = 4096;
+
+interface MembershipCheck {
+  verified?: { member: Member; at: number };
+  failure?: { problem: Problem; until: number };
+}
 
 export function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('base64url');
@@ -49,7 +58,8 @@ export class Auth {
   private readonly now: () => number;
   private readonly secret = randomBytes(32);
   private readonly usedFlows = new Map<string, number>();
-  private readonly checked = new Map<string, { member: Member; until: number }>();
+  private readonly checked = new Map<string, MembershipCheck>();
+  private readonly pending = new Map<string, Promise<Member>>();
 
   constructor(config: Config, db: DatabaseSync, fluxer: Fluxer, now: () => number) {
     this.config = config;
@@ -125,8 +135,7 @@ export class Auth {
     const identity = await this.fluxer.identity(accessToken);
     // The OAuth tokens are deliberately dropped here: later checks use the bot's membership lookup.
     if (identity.bot || identity.system) throw new Problem(403, 'bot', 'Bot and system accounts cannot sign in.');
-    const member = await this.fluxer.member(identity.id);
-    this.checked.set(member.id, { member, until: this.now() + MEMBER_TTL_MS });
+    const member = await this.refreshMembership(identity.id);
 
     const token = randomBytes(32).toString('base64url');
     const now = this.now();
@@ -149,34 +158,73 @@ export class Auth {
 
   /** Lets long-lived sockets re-validate the session they were opened with. */
   sessionByHash(hash: string): Session | null {
-    const row = this.db.prepare(`SELECT users.id, users.name, users.avatar FROM sessions JOIN users ON users.id = sessions.user_id
-      WHERE sessions.id_hash = ? AND sessions.expires_at > ?`).get(hash, this.now()) as Member | undefined;
-    return row ? { hash, user: { id: row.id, name: row.name, avatar: row.avatar } } : null;
+    const row = this.db.prepare(`SELECT users.id, users.name, users.avatar, sessions.expires_at AS expiresAt
+      FROM sessions JOIN users ON users.id = sessions.user_id
+      WHERE sessions.id_hash = ? AND sessions.expires_at > ?`).get(hash, this.now()) as (Member & { expiresAt: number }) | undefined;
+    return row ? { hash, expiresAt: row.expiresAt, user: { id: row.id, name: row.name, avatar: row.avatar } } : null;
   }
 
-  /**
-   * Rechecks community membership with a short cache. A confirmed non-member loses every session (callers close
-   * sockets via onRevoked). With `failOpen`, a Fluxer outage keeps the last known profile instead of failing.
-   */
-  async recheck(session: Session, options: { failOpen: boolean }): Promise<Member> {
-    const cached = this.checked.get(session.user.id);
-    if (cached && cached.until > this.now()) return cached.member;
+  private cacheMembership(userId: string, check: MembershipCheck): void {
+    this.checked.delete(userId);
+    this.checked.set(userId, check);
+    if (this.checked.size > MAX_MEMBERSHIP_CHECKS) this.checked.delete(this.checked.keys().next().value!);
+  }
+
+  private async checkMembership(userId: string): Promise<Member> {
+    let member: Member;
     try {
-      const member = await this.fluxer.member(session.user.id);
-      this.checked.set(member.id, { member, until: this.now() + MEMBER_TTL_MS });
-      if (this.checked.size > 4096) this.checked.delete(this.checked.keys().next().value!);
-      saveUser(this.db, member, this.now());
-      return member;
+      member = await this.fluxer.member(userId);
     } catch (error) {
       if (error instanceof Problem && error.code === 'not-member') {
-        this.checked.delete(session.user.id);
-        this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(session.user.id);
-        this.onRevoked(session.user.id);
-        throw error;
+        this.checked.delete(userId);
+        this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+        this.onRevoked(userId);
+      } else if (error instanceof Problem && error.code === 'fluxer-unavailable') {
+        this.cacheMembership(userId, {
+          verified: this.checked.get(userId)?.verified,
+          failure: { problem: error, until: this.now() + MEMBER_RETRY_MS },
+        });
       }
-      if (options.failOpen) return session.user;
-      throw error instanceof Problem ? error : new Problem(503, 'fluxer-unavailable', 'Fluxer is unavailable. Try again shortly.');
+      throw error;
     }
+    this.cacheMembership(userId, { verified: { member, at: this.now() } });
+    return member;
+  }
+
+  private refreshMembership(userId: string): Promise<Member> {
+    const pending = this.pending.get(userId);
+    if (pending) return pending;
+    const check = this.checkMembership(userId).finally(() => this.pending.delete(userId));
+    this.pending.set(userId, check);
+    return check;
+  }
+
+  freshMember(userId: string): Member | undefined {
+    const verified = this.checked.get(userId)?.verified;
+    return verified && this.now() - verified.at < MEMBER_TTL_MS ? verified.member : undefined;
+  }
+
+  async recheck(session: Session, allowDuringOutage?: () => boolean): Promise<Member> {
+    const userId = session.user.id;
+    const fresh = this.freshMember(userId);
+    if (fresh) return fresh;
+    let member: Member;
+    try {
+      const failure = this.checked.get(userId)?.failure;
+      if (failure && failure.until > this.now()) throw failure.problem;
+      member = await this.refreshMembership(userId);
+    } catch (error) {
+      const verified = this.checked.get(userId)?.verified;
+      // Transient failures never renew grace, and a confirmed revocation never receives it.
+      if (!(error instanceof Problem && error.code === 'fluxer-unavailable') || !verified
+        || this.now() - verified.at >= MEMBER_GRACE_MS || !allowDuringOutage?.()) throw error;
+      member = verified.member;
+    }
+    // Membership I/O can outlive a logout, session replacement, or expiry.
+    const current = this.sessionByHash(session.hash);
+    if (!current) throw new Problem(401, 'signed-out', 'Sign in with Fluxer.');
+    if (current.user.name !== member.name || current.user.avatar !== member.avatar) saveUser(this.db, member, this.now());
+    return member;
   }
 
   onRevoked: (userId: string) => void = () => {};
