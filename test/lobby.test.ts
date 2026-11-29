@@ -126,17 +126,18 @@ test('mutations are rate limited per user', async () => {
   assert.equal(status, 429);
 });
 
-test('membership is rechecked on create and join; an outage blocks new joins only', async () => {
+test('an outage blocks create, join, and idle table reads; confirmed removal denies entry', async () => {
   const { tableId, invite } = await create('1001');
   h.clock.now += 31_000;
   h.fake.outage = true;
   try {
     assert.equal((await request(h, 'POST', '/api/tables', as('1002'))).statusCode, 503);
     assert.equal((await join('1002', tableId, invite)).statusCode, 503);
-    assert.equal((await request(h, 'GET', `/api/tables/${tableId}`, as('1001'))).statusCode, 200);
+    assert.equal((await request(h, 'GET', `/api/tables/${tableId}`, as('1001'))).statusCode, 503);
   } finally {
     h.fake.outage = false;
   }
+  h.clock.now += 5_000;
   h.fake.users.get('1002')!.member = false;
   try {
     const rejected = await join('1002', tableId, invite);

@@ -3,6 +3,7 @@ name: Release checks
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -12,7 +13,8 @@ permissions:
 
 concurrency:
   group: release-checks-${{ github.ref }}
-  cancel-in-progress: true
+  # Release runs publish an image; never cancel them mid-flight.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -21,6 +23,7 @@ defaults:
 env:
   NODE_VERSION: '26.12.1'
   CHROMIUM_PATH: /usr/bin/google-chrome
+  TESTED_IMAGE_ID_FILE: pokerbot-image-id
 
 jobs:
   app:
@@ -56,7 +59,7 @@ jobs:
       - name: Smoke-test the container with fake Fluxer
         env:
           E2E_TARGET: container
-          E2E_IMAGE_ID_FILE: ${{ runner.temp }}/pokerbot-image-id
+          E2E_IMAGE_ID_FILE: ${{ runner.temp }}/${{ env.TESTED_IMAGE_ID_FILE }}
         run: node --test e2e/smoke.test.ts
       - name: Scan the tested runtime image
         run: |
@@ -66,7 +69,7 @@ jobs:
           printf '%s  %s\n' 'bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf' "$archive" | sha256sum --check --strict
           tar -xzf "$archive" -C "$RUNNER_TEMP" trivy
 
-          image_id=$(<"$RUNNER_TEMP/pokerbot-image-id")
+          image_id=$(<"$RUNNER_TEMP/$TESTED_IMAGE_ID_FILE")
           docker image tag "$image_id" pokerbot:release-check
           report="$RUNNER_TEMP/runtime-scan.json"
           "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --list-all-pkgs \
@@ -83,3 +86,61 @@ jobs:
             exit 1
           fi
           printf 'Scanned %s: no CRITICAL findings or CVE-2026-111497.\n' "$image_id" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the tested image for the publishing job
+        if: github.event_name == 'push'
+        run: |
+          image_id=$(<"$RUNNER_TEMP/$TESTED_IMAGE_ID_FILE")
+          docker save "$image_id" | gzip > "$RUNNER_TEMP/tested-image.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: tested-image
+          path: |
+            ${{ runner.temp }}/${{ env.TESTED_IMAGE_ID_FILE }}
+            ${{ runner.temp }}/tested-image.tar.gz
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish tested image to GHCR
+    needs: [app, container]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tested-image
+          path: ${{ runner.temp }}/tested-image
+      - name: Load the tested image and check its ID
+        id: image
+        run: |
+          artifact="$RUNNER_TEMP/tested-image"
+          image_id=$(<"$artifact/$TESTED_IMAGE_ID_FILE")
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "invalid tested image ID" >&2; exit 1; }
+          docker load --input "$artifact/tested-image.tar.gz"
+          docker image inspect "$image_id" >/dev/null
+          printf 'id=%s\n' "$image_id" >> "$GITHUB_OUTPUT"
+      - name: Push the full commit SHA tag to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_ID: ${{ steps.image.outputs.id }}
+        run: |
+          # GHCR requires lowercase image paths.
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          ref="$IMAGE:sha-${GITHUB_SHA,,}"
+          printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker tag "$IMAGE_ID" "$ref"
+          push_output=$(docker push "$ref")
+          echo "$push_output"
+          digest=$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' <<<"$push_output" | tail -n1)
+          [[ -n "$digest" ]] || { echo "could not read the pushed digest" >&2; exit 1; }
+          {
+            echo "### Published image"
+            echo "Tag: \`$ref\`"
+            echo "Deploy by digest: \`$IMAGE@$digest\`"
+          } >> "$GITHUB_STEP_SUMMARY"

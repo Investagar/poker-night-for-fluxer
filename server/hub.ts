@@ -6,6 +6,7 @@ export interface Connection {
   tableId: string;
   userId: string;
   sessionHash: string;
+  expiresAt: number;
   alive: boolean;
 }
 
@@ -14,20 +15,26 @@ const HEARTBEAT_MS = 25_000;
 /** Live table sockets. Connection state is transient: closing a socket never touches seats. */
 export class Hub {
   private readonly tables = new Map<string, Set<Connection>>();
+  private readonly pendingSnapshots = new Set<Connection>();
   private readonly view: (tableId: string, userId: string, connected: Set<string>) => unknown;
+  private readonly canView: (connection: Connection) => true | Promise<boolean>;
   private readonly now: () => number;
   private timer: NodeJS.Timeout | undefined;
   private stopping = false;
+  onError: (error: unknown) => void = () => {};
 
-  constructor(view: (tableId: string, userId: string, connected: Set<string>) => unknown, now: () => number) {
+  constructor(view: (tableId: string, userId: string, connected: Set<string>) => unknown, now: () => number,
+    canView: (connection: Connection) => true | Promise<boolean>) {
     this.view = view;
     this.now = now;
+    this.canView = canView;
   }
 
   start(): void {
     this.timer = setInterval(() => {
       for (const connections of this.tables.values()) {
         for (const connection of connections) {
+          if (!this.active(connection)) continue;
           if (!connection.alive) {
             connection.socket.terminate();
             continue;
@@ -53,16 +60,19 @@ export class Hub {
     this.tables.set(connection.tableId, connections);
     const wasConnected = this.connected(connection.tableId).has(connection.userId);
     connections.add(connection);
+    const expiry = setTimeout(() => connection.socket.close(4001, 'signed-out'), Math.max(0, connection.expiresAt - this.now()));
+    expiry.unref();
     connection.socket.on('pong', () => {
       connection.alive = true;
     });
     connection.socket.on('close', () => {
+      clearTimeout(expiry);
       if (this.stopping) return;
       connections.delete(connection);
       if (!connections.size) this.tables.delete(connection.tableId);
       if (!this.connected(connection.tableId).has(connection.userId)) this.broadcast(connection.tableId);
     });
-    if (wasConnected) this.send(connection, this.view(connection.tableId, connection.userId, this.connected(connection.tableId)));
+    if (wasConnected) this.snapshot(connection, this.connected(connection.tableId));
     else this.broadcast(connection.tableId);
   }
 
@@ -70,13 +80,43 @@ export class Hub {
     return new Set([...(this.tables.get(tableId) ?? [])].map((connection) => connection.userId));
   }
 
+  private active(connection: Connection): boolean {
+    if (connection.socket.readyState !== connection.socket.OPEN) return false;
+    if (connection.expiresAt > this.now()) return true;
+    connection.socket.close(4001, 'signed-out');
+    return false;
+  }
+
   send(connection: Connection, message: unknown): void {
-    if (connection.socket.readyState === connection.socket.OPEN) connection.socket.send(JSON.stringify(message));
+    if (this.active(connection)) connection.socket.send(JSON.stringify(message));
+  }
+
+  private snapshot(connection: Connection, connected: Set<string>): void {
+    if (!this.active(connection) || this.pendingSnapshots.has(connection)) return;
+    const allowed = this.canView(connection);
+    if (allowed === true) {
+      this.send(connection, this.view(connection.tableId, connection.userId, connected));
+      return;
+    }
+    // Coalesce changes during membership I/O and render only the latest authorized state.
+    this.pendingSnapshots.add(connection);
+    void allowed.then((ok) => {
+      this.pendingSnapshots.delete(connection);
+      if (ok && this.active(connection)) {
+        const { tableId, userId } = connection;
+        this.send(connection, this.view(tableId, userId, this.connected(tableId)));
+      }
+    }).catch((error: unknown) => {
+      this.pendingSnapshots.delete(connection);
+      if (!this.active(connection)) return;
+      this.onError(error);
+      connection.socket.close(1011, 'internal');
+    });
   }
 
   broadcast(tableId: string): void {
     const connected = this.connected(tableId);
-    for (const connection of this.tables.get(tableId) ?? []) this.send(connection, this.view(tableId, connection.userId, connected));
+    for (const connection of this.tables.get(tableId) ?? []) this.snapshot(connection, connected);
   }
 
   close(predicate: (connection: Connection) => boolean, code: number, reason: string): void {

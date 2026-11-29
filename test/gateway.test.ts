@@ -3,7 +3,11 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { Fluxer } from '../server/fluxer.ts';
 import { FluxerGateway } from '../server/gateway.ts';
+import { loadConfig } from '../server/config.ts';
+import { BOT_TOKEN, FakeFluxer, type FakeMessage, GUILD_ID } from './fake-fluxer.ts';
+import { env, harness } from './helpers.ts';
 
 interface Payload {
   op: number;
@@ -26,6 +30,7 @@ interface GatewayServer {
 }
 
 interface Connection {
+  requestUrl: string;
   /** Resolves to the next client payload matching the predicate. */
   next(predicate?: (payload: Payload) => boolean, timeoutMs?: number): Promise<Payload>;
   send(payload: Payload): void;
@@ -48,12 +53,13 @@ function gatewayServer(): Promise<GatewayServer> {
     else accepted.push(connection);
   };
 
-  wss.on('connection', (socket) => {
+  wss.on('connection', (socket, request) => {
     const waiters: { predicate: (p: Payload) => boolean; resolve: (p: Payload) => void }[] = [];
     const received: Payload[] = [];
     let cursor = 0;
     const closed = Promise.withResolvers<number>();
     const connection: Connection = {
+      requestUrl: request.url ?? '',
       stopAcks: false,
       next(predicate = () => true, timeoutMs = 5_000): Promise<Payload> {
         const index = received.findIndex((p, i) => i >= cursor && predicate(p));
@@ -279,4 +285,61 @@ test('gateway resumes from its last sequence after a heartbeat timeout', { timeo
   assert.equal(field(resume, 'seq'), 2, 'the resume offers the last processed sequence');
 
   conn2.send({ op: 0, t: 'RESUMED', s: 2 });
+});
+
+test('discovery connects to the advertised gateway and delivers a command', { timeout: 5000 }, async (t) => {
+  const server = await gatewayServer();
+  t.after(() => server.close());
+  const fake = new FakeFluxer([{ id: '1001', username: 'player1' }]);
+  t.after(() => fake.stop());
+  fake.gateway = `${server.url}/gateway?instance=keepme`;
+  const post = Promise.withResolvers<FakeMessage>();
+  fake.onPost = post.resolve;
+  const h = await harness({ fake, env: { FLUXER_BOT_COMMANDS: 'true' } });
+  t.after(() => h.close());
+  h.bot.start();
+  const conn = await server.nextConnection(2000);
+  const identify = await conn.next((p) => p.op === 2);
+  assert.equal(field(identify, 'token'), BOT_TOKEN);
+  const target = new URL(conn.requestUrl, server.url);
+  assert.equal(target.pathname, '/gateway');
+  assert.equal(target.searchParams.get('instance'), 'keepme');
+  assert.equal(target.searchParams.get('v'), '1');
+  assert.equal(target.searchParams.get('encoding'), 'json');
+
+  conn.send({ op: 0, t: 'READY', s: 1, d: { session_id: 'test-session' } });
+  conn.send({ op: 0, t: 'MESSAGE_CREATE', s: 2, d: {
+    id: '40001', guild_id: GUILD_ID, channel_id: '301', content: '!pokernight', type: 0, author: { id: '1001' },
+  } });
+  const dm = await post.promise;
+  assert.equal(dm.channelId, fake.directMessages.get('1001'));
+  assert.match(dm.content, /\/tables\/[\w-]{22}\/manage/);
+});
+
+test('production discovery accepts wss and ignores missing, malformed, or insecure gateways', async (t) => {
+  const origin = 'https://fluxer.example';
+  let advertised: string | undefined;
+  t.mock.method(globalThis, 'fetch', async (input: string) => {
+    switch (new URL(input).pathname) {
+      case '/.well-known/fluxer':
+        return Response.json({ endpoints: { api: origin, webapp: origin, gateway: advertised } });
+      case '/v1/users/@me':
+        return Response.json({ id: '900', bot: true });
+      case `/v1/guilds/${GUILD_ID}/members/@me`:
+        return Response.json({ user: { id: '900' } });
+      default:
+        return new Response(null, { status: 404 });
+    }
+  });
+  const config = loadConfig(env(origin, ':memory:', {
+    PUBLIC_ORIGIN: 'https://poker.example', ALLOW_INSECURE_LOCAL: 'false',
+  }));
+  const secureGateway = 'wss://fluxer.example/gateway?instance=keepme';
+  for (const gateway of [secureGateway, undefined, 'not-a-url', 'ws://fluxer.example/gateway']) {
+    advertised = gateway;
+    const fluxer = new Fluxer(config);
+    await fluxer.discover();
+    assert.equal(fluxer.gateway, gateway === secureGateway ? secureGateway : '');
+    assert.ok(fluxer.ready);
+  }
 });

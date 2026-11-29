@@ -53,6 +53,13 @@ export class FakeFluxer {
   failNext = 0;
   /** Origin advertised for API calls, e.g. one a container can reach. Defaults to `origin`. */
   apiOrigin = '';
+  /** Gateway URL advertised by discovery; `''` hides it. */
+  gateway = 'ws://unused.invalid';
+  /** `true` when the bot is a member of its configured guild; `false` fails discovery verification. */
+  botMember = true;
+  botMemberLookups = 0;
+  redirectTokenExchange = false;
+  redirectedTokenRequests = 0;
   private server: Server | undefined;
   private readonly codes = new Map<string, { userId: string; challenge: string; redirectUri: string; used: boolean }>();
   /** Issued OAuth access tokens, so tests can assert the app never stores them. */
@@ -99,7 +106,7 @@ export class FakeFluxer {
 
     if (path === '/.well-known/fluxer') {
       return this.json(response, 200, {
-        endpoints: { api: this.apiOrigin + '/api', webapp: this.origin, gateway: 'ws://unused.invalid', media: this.origin + '/media' },
+        endpoints: { api: this.apiOrigin + '/api', webapp: this.origin, ...(this.gateway ? { gateway: this.gateway } : {}), media: this.origin + '/media' },
       });
     }
     if (path.startsWith('/login/')) {
@@ -123,8 +130,16 @@ export class FakeFluxer {
       response.writeHead(302, { location: target.toString() }).end();
       return;
     }
+    if (path === '/token-redirect') {
+      this.redirectedTokenRequests += 1;
+      return this.json(response, 404, { code: 'NOT_FOUND' });
+    }
     if (path === '/api/v1/oauth2/token' && request.method === 'POST') {
       const form = new URLSearchParams(await this.body(request));
+      if (this.redirectTokenExchange) {
+        response.writeHead(302, { location: '/token-redirect' }).end();
+        return;
+      }
       if (form.get('client_id') !== CLIENT_ID || form.get('client_secret') !== CLIENT_SECRET) {
         return this.json(response, 400, { error: 'invalid_client' });
       }
@@ -150,6 +165,15 @@ export class FakeFluxer {
     if (!path.startsWith('/api/v1/')) return this.json(response, 404, { code: 'NOT_FOUND' });
     if (auth !== 'Bot ' + BOT_TOKEN) return this.json(response, 401, { code: 'UNAUTHORIZED' });
     if (path === '/api/v1/users/@me') return this.json(response, 200, { id: '900', username: 'pokerbot', bot: this.botAccount });
+    if (path === `/api/v1/guilds/${GUILD_ID}/members/@me`) {
+      this.botMemberLookups += 1;
+      if (this.outage) return this.json(response, 503, { code: 'SERVICE_UNAVAILABLE' });
+      if (!this.botMember) return this.json(response, 404, { code: 'UNKNOWN_MEMBER' });
+      return this.json(response, 200, {
+        user: { id: '900', username: 'pokerbot', bot: this.botAccount },
+        nick: null, avatar: null, roles: [], joined_at: '2026-08-14T09:12:44.000Z',
+      });
+    }
     if (path === '/api/v1/users/@me/channels' && request.method === 'POST') {
       const body = JSON.parse(await this.body(request));
       const userId = body?.recipient_id;
@@ -172,7 +196,8 @@ export class FakeFluxer {
       this.memberLookups += 1;
       if (this.outage) return this.json(response, 503, { code: 'SERVICE_UNAVAILABLE' });
       const user = this.users.get(member[2]);
-      if (member[1] !== GUILD_ID || !user || user.member === false) return this.json(response, 404, { code: 'UNKNOWN_MEMBER' });
+      if (member[1] !== GUILD_ID || !this.botMember) return this.json(response, 404, { code: 'UNKNOWN_GUILD' });
+      if (!user || user.member === false) return this.json(response, 404, { code: 'UNKNOWN_MEMBER' });
       return this.json(response, 200, {
         user: { id: user.id, username: user.username, global_name: user.global_name ?? null, avatar: user.avatar ?? null, bot: user.bot ?? false },
         nick: user.nick ?? null,

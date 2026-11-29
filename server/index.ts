@@ -20,7 +20,7 @@ async function discover(): Promise<void> {
   for (let delay = 1000; !stopping; delay = Math.min(60_000, delay * 2)) {
     try {
       await fluxer.discover();
-      app.log.info('Fluxer discovery complete; bot account verified');
+      app.log.info('Fluxer discovery complete; bot guild membership verified');
       if (!stopping) bot.start();
       return;
     } catch (error) {

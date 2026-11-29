@@ -4,21 +4,23 @@ Use this guide on an owner-approved Linux host with Docker Compose v2, an HTTPS 
 
 ## Set up Fluxer and the host
 
-1. Start from the exact commit in the release handoff and verify that its **Release checks** passed. With repository read access, clone the repository and check out that commit (not a moving branch). If this replaces an existing installation, follow [Upgrade and rollback](#upgrade-and-rollback) before starting it.
+1. Start from the exact commit in the release handoff and verify that its **Release checks** passed. Check out that commit for its deployment configuration (not a moving branch). For CI-published revisions, record the image digest from the workflow summary. If this replaces an existing installation, follow [Upgrade and rollback](#upgrade-and-rollback) before starting it.
 2. Create a Fluxer OAuth application and install its bot in the community that may play. Register the exact callback `https://poker.example.com/auth/callback`, replacing the example with the deployed browser origin. Do not use the Fluxer owner's user session as a bot credential.
 3. Copy `.env.example` to `.env` on the host if it does not exist, restrict it to the operator (`chmod 600 .env`), and fill in the [environment keys](../README.md#environment). `PUBLIC_ORIGIN` is the poker site, `FLUXER_ORIGIN` is the Fluxer instance, and `FLUXER_GUILD_ID` is the allowed community. Keep `ALLOW_INSECURE_LOCAL=false`. Do not share the client secret, bot token, `.env`, or backups in the handoff.
 4. Leave `FLUXER_BOT_COMMANDS=false` and `FLUXER_CHANNEL_ID` blank for the first sign-in test. If you want chat commands or host posts, then follow [Configure Fluxer](../README.md#configure-fluxer) and [Chat commands](../README.md#chat-commands) for the private channel, permissions, and opt-in rules.
 
 ## Start and verify the service
 
+Use [Deploy by digest](../README.md#deploy-by-digest) to run the published image. If you are building the reviewed revision locally instead, run `docker compose up -d --build`. Then check either deployment:
+
 ```sh
-docker compose up -d --build
 docker compose ps
 docker compose logs --tail 50 pokerbot
 curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8080/readyz
 ```
 
-Wait for `healthy` and `Fluxer discovery complete; bot account verified`. `/healthz` alone proves the app is running, not that Fluxer OAuth works. Scan the deployed runtime image before allowing use; the release gate is no CRITICAL findings and no CVE-2026-111497.
+Wait for `healthy` and `Fluxer discovery complete; bot guild membership verified`. In Kubernetes, point `livenessProbe.httpGet.path` at `/healthz` and `readinessProbe.httpGet.path` at `/readyz`. The liveness check only confirms the process can answer. Readiness returns 503 until discovery and bot membership in the configured guild succeed. Neither probe contacts Fluxer; readiness does not track later outages or the optional command Gateway. Scan the deployed runtime image before allowing use; the release gate is no CRITICAL findings and no CVE-2026-111497.
 
 - Keep the app port on host loopback. Compose publishes `127.0.0.1:8080` by default; change `POKERBOT_HOST_PORT` if necessary and use that port in the proxy and checks. Set `POKERBOT_ENV_FILE` to load a different env file.
 - Keep the non-root user, read-only root, dropped capabilities, `no-new-privileges`, and 16 MiB `/tmp` tmpfs. SQLite needs a writable `/data`. Compose uses the `pokerbot-data` volume; keep the same Compose project name on upgrades. For a dedicated bind mount, give UID 1000 ownership (`chown 1000:1000 ./data` for rootful Docker, `podman unshare chown 1000:1000 ./data` for default rootless Podman mappings).
@@ -42,9 +44,15 @@ poker.example.com {
 - Append the client's address to `X-Forwarded-For`. Trust only the proxy's address or narrow CIDR as seen by the container in `TRUSTED_PROXY_CIDRS`. Without it, users behind the proxy share its rate-limit budget.
 - Do not cache `/api/`, `/auth/`, or `/ws/`; the app uses `Cache-Control: no-store` on these routes. The proxy must be the only public entry point.
 
+### When Fluxer is unavailable
+
+Browser membership checks are cached for 30 seconds per player. A confirmed removal signs that player out everywhere and closes all their live connections without removing their seats or records. Open connections also close at session expiry, even if the browser is idle.
+
+If Fluxer cannot answer a membership check, a seated player with an unexpired session can still reload, reconnect, and make poker moves at a table with an unpaused hand or a scheduled next deal, for at most five minutes after their last successful check in this process. Failed checks do not extend that window. Sign-in, lobby and history access, joining, notifications, invite changes, and host commands still require a current membership check. Server turn timers continue as usual, including after grace ends.
+
 ## Upgrade and rollback
 
-Record the deployed commit and Compose project. Stop new play, take a verified standalone backup with the currently deployed image, then check out the reviewed new commit and rebuild with the same project, configuration, and data volume. Reload open browser tabs. Protocol v3 databases migrate in place; the old application cannot read the migrated schema.
+Record the deployed commit, image digest, and Compose project. Stop new play, take a verified standalone backup with the currently deployed image, then check out the reviewed new commit and deploy its verified digest (or build that revision locally). Keep the same project, configuration, and data volume. Reload open browser tabs. Protocol v3 databases migrate in place; the old application cannot read the migrated schema.
 
 For rollback, stop the new app. Keep its database and sidecars together and separate from the rollback copy. Restore the **pre-upgrade** backup under the previous release into its own database path or volume; never point the old image at the migrated file. Restoring a backup discards writes made after that backup.
 
@@ -97,7 +105,7 @@ Run this on the approved deployment. Fake Fluxer, local TLS, and a local databas
 
 - [ ] Test member sign-in and non-member rejection. Verify that only the master can post an invite or settlement summary to the configured channel and that an invalidated invite cannot file a new request.
 - [ ] If chat commands are enabled, verify `!pokernight` sends the two links only to the caller and an invited guest cannot use the management link. Test the private-channel leaderboard with opt-in and opt-out accounts; no names or amounts should be posted elsewhere.
-- [ ] Check `/healthz`, image scan, non-root `/data` write access, read-only root, and loopback-only binding behind the public HTTPS proxy.
+- [ ] Check `/healthz` and `/readyz`, image scan, non-root `/data` write access, read-only root, and loopback-only binding behind the public HTTPS proxy.
 - [ ] Through the intended proxy, check secure session cookies, origin checks, WSS upgrades and idle heartbeat. Play with ten clients across desktop and mobile, reject an eleventh, and verify touch and keyboard play and that nobody receives another player's unrevealed cards.
 - [ ] Reconnect while facing a bet and verify the seat, stack, and legal actions return without accepting a stale action. Restart mid-hand and verify that only the master can resume it.
 - [ ] Confirm an invite alone does not take a seat. The guest presses **Buy in**; the master sees the requester's Fluxer profile and approves with the chosen chip and cash amounts. Start play and repeat with a late entrant: approval waits for the funded or in-hand players at request time to take the button or leave. Skipping an away player must not count as their turn.

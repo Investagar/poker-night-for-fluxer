@@ -45,6 +45,21 @@ test('a full sign-in creates a hashed, persistent session and drops OAuth tokens
   for (const accessToken of h.fake.tokens.keys()) assert.ok(!dump.includes(accessToken));
 });
 
+test('the OAuth token exchange refuses redirects and can still sign in on a fresh attempt', async () => {
+  h.fake.redirectTokenExchange = true;
+  try {
+    const result = await (await callback(h, '1001')).response();
+    assert.equal(result.statusCode, 302);
+    assert.equal(result.headers.location, '/?auth=signin-failed');
+    assert.equal(cookieValue(result.headers['set-cookie'], h.auth.cookie), undefined);
+    assert.equal(h.fake.redirectedTokenRequests, 0, 'the redirect target was not contacted');
+  } finally {
+    h.fake.redirectTokenExchange = false;
+  }
+  const cookie = await signIn(h, '1001');
+  assert.equal((await request(h, 'GET', '/api/session', cookie)).statusCode, 200);
+});
+
 test('the secure cookie is __Host- prefixed and Secure', () => {
   const config = loadConfig(env('https://chat.example.com', ':memory:', { PUBLIC_ORIGIN: 'https://poker.example.com' }));
   const auth = new Auth(config, h.db, new Fluxer(config), Date.now);
@@ -91,17 +106,35 @@ test('bot, system, and non-member accounts get no session', async () => {
   }
 });
 
-test('a Fluxer outage blocks sign-in but keeps an existing session usable', async () => {
+test('a Fluxer outage blocks sign-in and protected reads but does not revoke sessions', async () => {
   const cookie = await signIn(h, '1003');
   h.clock.now += 31_000;
   h.fake.outage = true;
   try {
     assert.equal((await (await callback(h, '1004')).response()).headers.location, '/?auth=fluxer-unavailable');
     const session = await request(h, 'GET', '/api/session', cookie);
-    assert.equal(session.statusCode, 200);
+    assert.equal(session.statusCode, 503);
+    assert.equal(session.json().code, 'fluxer-unavailable');
   } finally {
     h.fake.outage = false;
   }
+  h.clock.now += 5_000;
+  assert.equal((await request(h, 'GET', '/api/session', cookie)).statusCode, 200);
+});
+
+test('a missing guild is not confirmation of player removal', async () => {
+  const cookie = await signIn(h, '1003');
+  h.clock.now += 31_000;
+  h.fake.botMember = false;
+  try {
+    const session = await request(h, 'GET', '/api/session', cookie);
+    assert.equal(session.statusCode, 503);
+    assert.equal(session.json().code, 'fluxer-unavailable');
+  } finally {
+    h.fake.botMember = true;
+  }
+  h.clock.now += 5_000;
+  assert.equal((await request(h, 'GET', '/api/session', cookie)).statusCode, 200);
 });
 
 test('a confirmed non-member loses every session', async () => {
