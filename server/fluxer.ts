@@ -73,34 +73,39 @@ export class Fluxer {
     const webapp = endpoint(endpoints.webapp, schemes);
     const media = endpoints.media ? endpoint(endpoints.media, schemes) : '';
     let gateway = '';
+    // The gateway is a WebSocket URL: wss in production, ws only for explicitly enabled
+    // insecure local development. It is optional and a bad value must not break sign-in.
+    const gatewaySchemes = this.config.allowInsecureLocal ? ['wss:', 'ws:'] : ['wss:'];
     if (typeof endpoints.gateway === 'string' && endpoints.gateway) {
-      // The gateway is optional and a bad value there must not break sign-in.
       try {
         const url = new URL(endpoints.gateway);
-        if (!schemes.includes(url.protocol) || !url.hostname || url.username || url.password || url.hash) throw new Error();
+        if (!gatewaySchemes.includes(url.protocol) || !url.hostname || url.username || url.password || url.hash) throw new Error();
         gateway = endpoints.gateway;
       } catch {
         gateway = '';
       }
     }
-    this.api = api;
-    const me = object(await this.request('GET', '/users/@me'));
-    if (me.bot !== true || typeof me.id !== 'string') {
-      this.api = '';
+    const me = object(await this.request('GET', '/users/@me', undefined, api));
+    if (me.bot !== true || typeof me.id !== 'string' || !me.id) {
       throw new Problem(503, 'fluxer-unavailable', 'FLUXER_BOT_TOKEN must belong to a bot account.');
     }
+    const membership = object(await this.request('GET', `/guilds/${this.config.guildId}/members/@me`, undefined, api));
+    if (object(membership.user).id !== me.id) {
+      throw new Problem(503, 'fluxer-unavailable', 'Fluxer could not verify the bot guild membership.');
+    }
+    this.api = api;
     this.webapp = webapp;
     this.media = media;
     this.gateway = gateway;
     this.botId = me.id;
   }
 
-  async request(method: string, path: string, body?: unknown): Promise<unknown> {
-    if (!this.api) throw new Problem(503, 'fluxer-unavailable', 'Fluxer discovery is not complete.');
+  private async request(method: string, path: string, body?: unknown, api = this.api): Promise<unknown> {
+    if (!api) throw new Problem(503, 'fluxer-unavailable', 'Fluxer discovery is not complete.');
     for (let attempt = 0; attempt < 4; attempt += 1) {
       let response: Response;
       try {
-        response = await fetch(this.api + path, {
+        response = await fetch(api + path, {
           method,
           headers: {
             authorization: 'Bot ' + this.config.botToken,
@@ -120,12 +125,19 @@ export class Fluxer {
         await sleep(seconds * 1000);
         continue;
       }
-      if (response.status === 404) throw new Problem(404, 'not-found', 'Fluxer community or member was not found.');
+      if (response.status === 404) {
+        const { code } = object(await response.json().catch(() => null));
+        throw new Problem(404, code === 'UNKNOWN_MEMBER' ? 'unknown-member' : 'not-found', 'Fluxer community or member was not found.');
+      }
       if (!response.ok) {
         throw new Problem(503, 'fluxer-unavailable', 'Fluxer request failed. Check bot permissions and instance availability.');
       }
-      const text = await response.text();
-      return text ? JSON.parse(text) : null;
+      try {
+        const text = await response.text();
+        return text ? JSON.parse(text) : null;
+      } catch {
+        throw new Problem(503, 'fluxer-unavailable', 'Fluxer returned an unreadable response.');
+      }
     }
     throw new Problem(503, 'fluxer-unavailable', 'Fluxer rate limit exceeded.');
   }
@@ -136,11 +148,15 @@ export class Fluxer {
       member = object(await this.request('GET', `/guilds/${this.config.guildId}/members/${encodeURIComponent(userId)}`));
     } catch (error) {
       if (error instanceof Problem && error.status === 404) {
-        throw new Problem(403, 'not-member', 'Join the configured Fluxer community to play.');
+        if (error.code === 'unknown-member') throw new Problem(403, 'not-member', 'Join the configured Fluxer community to play.');
+        throw new Problem(503, 'fluxer-unavailable', 'Fluxer could not check membership in the configured community.');
       }
       throw error;
     }
     const user = object(member.user);
+    if (user.id !== userId) {
+      throw new Problem(503, 'fluxer-unavailable', 'Fluxer returned an invalid guild member.');
+    }
     if (user.bot === true || user.system === true) throw new Problem(403, 'not-member', 'Bot and system accounts cannot play.');
     const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : '');
     const name = (text(member.nick) || text(user.global_name) || text(user.username) || 'Member').slice(0, 64);
@@ -202,6 +218,8 @@ export class Fluxer {
           client_id: this.config.clientId,
           client_secret: this.config.clientSecret,
         }),
+        // The client secret is sent only to the discovered token endpoint; never follow a redirect.
+        redirect: 'error',
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
     } catch {

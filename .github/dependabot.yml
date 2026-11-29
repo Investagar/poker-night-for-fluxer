@@ -1,0 +1,17 @@
+# The Trivy binary that release-checks.yml downloads with curl is outside every
+# ecosystem here: Dependabot does not track shell-downloaded tarballs. Bump its
+# version and sha256 checksum by hand; see README "Trivy maintenance".
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

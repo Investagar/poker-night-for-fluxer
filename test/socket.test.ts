@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { connect, admitGuest, harness, type Harness, listen, ORIGIN, request, signIn, upgradeStatus } from './helpers.ts';
+import { type Command, PROTOCOL_VERSION } from '../server/protocol.ts';
+import { connect, admitGuest, harness, type Client, type Harness, listen, ORIGIN, request, signIn, upgradeStatus } from './helpers.ts';
 
 let h: Harness;
 let port: number;
@@ -73,29 +74,99 @@ test('logout closes that session’s sockets', async () => {
   assert.equal(await upgradeStatus(port, tableId, { origin: ORIGIN, cookie }), 401);
 });
 
-test('a confirmed non-member is refused and loses open sockets, but keeps the seat', async () => {
+test('protected reads share a short membership cache and a confirmed removal revokes every session', async () => {
+  const firstCookie = await signIn(h, '1002');
+  const secondCookie = await signIn(h, '1002');
+  const first = await connect(port, tableId, { origin: ORIGIN, cookie: firstCookie });
+  const second = await connect(port, tableId, { origin: ORIGIN, cookie: secondCookie });
+  await first.next((m) => m.type === 'snapshot');
+  await second.next((m) => m.type === 'snapshot');
+  h.fake.users.get('1002')!.member = false;
+  try {
+    assert.equal((await request(h, 'GET', '/api/tables', firstCookie)).statusCode, 200, 'use the fresh cached verification');
+    h.clock.now += 31_000;
+    const denied = await request(h, 'GET', `/api/history/${tableId}`, firstCookie);
+    assert.equal(denied.statusCode, 403);
+    assert.equal(denied.json().code, 'not-member');
+    for (const socket of [first, second]) assert.equal((await socket.closed).code, 4003);
+    assert.equal(await upgradeStatus(port, tableId, { origin: ORIGIN, cookie: secondCookie }), 401);
+    assert.equal(h.tables.seatOf(tableId, '1002'), 2);
+  } finally {
+    h.fake.users.get('1002')!.member = true;
+    first.ws.close();
+    second.ws.close();
+  }
+});
+
+test('a passive socket must revalidate before receiving a new table snapshot', async () => {
   const cookie = await signIn(h, '1002');
   const socket = await connect(port, tableId, { origin: ORIGIN, cookie });
   await socket.next((m) => m.type === 'snapshot');
   h.fake.users.get('1002')!.member = false;
   h.clock.now += 31_000;
   try {
-    assert.equal(await upgradeStatus(port, tableId, { origin: ORIGIN, cookie }), 403);
+    h.hub.broadcast(tableId);
     assert.equal((await socket.closed).code, 4003);
-    assert.equal(await upgradeStatus(port, tableId, { origin: ORIGIN, cookie }), 401);
-    assert.equal(h.tables.seatOf(tableId, '1002'), 2);
+    assert.equal(socket.messages.filter((message) => message.type === 'snapshot').length, 1);
   } finally {
     h.fake.users.get('1002')!.member = true;
+    socket.ws.close();
   }
 });
 
-test('a Fluxer outage does not lock seated players out of their table', async () => {
-  const cookie = await signIn(h, '1001');
-  h.clock.now += 31_000;
-  h.fake.outage = true;
-  try {
-    assert.equal(await upgradeStatus(port, tableId, { origin: ORIGIN, cookie }), 101);
-  } finally {
-    h.fake.outage = false;
-  }
+test('an idle socket closes when its session expires', { timeout: 3000 }, async (t) => {
+  const local = await harness({ env: { SESSION_SECONDS: '300' } });
+  t.after(() => local.close());
+  const localPort = await listen(local);
+  const cookie = await signIn(local, '1001');
+  const created = (await request(local, 'POST', '/api/tables', cookie)).json<{ tableId: string }>();
+  local.clock.now += 299_800;
+  const socket = await connect(localPort, created.tableId, { origin: ORIGIN, cookie });
+  t.after(() => socket.ws.close());
+  await socket.next((m) => m.type === 'snapshot');
+  local.clock.now += 200;
+  assert.deepEqual(await socket.closed, { code: 4001, reason: 'signed-out' });
+  assert.equal(await upgradeStatus(localPort, created.tableId, { origin: ORIGIN, cookie }), 401);
+});
+
+test('a Fluxer outage allows bounded live play but blocks host actions and unrelated reads', { timeout: 5000 }, async (t) => {
+  const local = await harness();
+  t.after(() => local.close());
+  const localPort = await listen(local);
+  const hostCookie = await signIn(local, '1001');
+  const guestCookie = await signIn(local, '1002');
+  const created = (await request(local, 'POST', '/api/tables', hostCookie)).json<{ tableId: string; invite: string }>();
+  const path = `/api/tables/${created.tableId}`;
+  await admitGuest(local, created.tableId, '1002', guestCookie, created.invite);
+  assert.equal(local.play.command('1001', created.tableId, 'fund-host',
+    { type: 'buyin', userId: '1001', chips: 1000, amountMinor: 0, currency: 'USD' }).ok, true);
+  const idle = (await request(local, 'POST', '/api/tables', hostCookie)).json();
+  const socket = await connect(localPort, created.tableId, { origin: ORIGIN, cookie: hostCookie });
+  t.after(() => socket.ws.close());
+  const send = async (client: Client, id: string, command: Command) => {
+    client.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, type: 'command', id, command }));
+    return client.next((m) => m.type === 'ack' && m.id === id);
+  };
+  local.clock.now += 29_000;
+  assert.equal((await send(socket, 'start-hand', { type: 'start', dealer: 1 })).ok, true);
+  local.clock.now += 2_000;
+  local.fake.outage = true;
+  assert.equal((await request(local, 'GET', `/api/session?tableId=${created.tableId}`, hostCookie)).statusCode, 200);
+  const snapshot = await request(local, 'GET', path, hostCookie);
+  assert.equal(snapshot.statusCode, 200);
+  const { id: handId, turn } = snapshot.json<{ hand: { id: number; turn: number } }>().hand;
+  assert.equal(await upgradeStatus(localPort, created.tableId, { origin: ORIGIN, cookie: guestCookie }), 101);
+  assert.equal(await upgradeStatus(localPort, idle.tableId, { origin: ORIGIN, cookie: hostCookie }), 503);
+  assert.equal((await request(local, 'GET', '/api/history', hostCookie)).statusCode, 503);
+  assert.equal((await request(local, 'POST', `${path}/invite`, hostCookie)).statusCode, 503);
+  assert.equal((await send(socket, 'stop-hand', { type: 'stop' })).code, 'fluxer-unavailable');
+  assert.equal((await send(socket, 'call-blind', { type: 'act', handId, turn, action: 'call' })).ok, true);
+
+  local.clock.now += 270_000;
+  assert.equal((await request(local, 'GET', path, hostCookie)).statusCode, 503, 'failures cannot extend the five-minute grace');
+  local.hub.broadcast(created.tableId);
+  assert.equal((await socket.closed).code, 1013);
+  local.fake.outage = false;
+  local.clock.now += 5_000;
+  assert.equal((await request(local, 'GET', '/api/history', hostCookie)).statusCode, 200, 'outages do not revoke the session');
 });

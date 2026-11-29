@@ -20,9 +20,13 @@ after(async () => {
   await stack?.stop();
 });
 
-test('healthz answers ok and static assets include license notices', async () => {
-  const health = await (await fetch(`${stack.origin}/healthz`)).json();
-  assert.equal(health.status, 'ok');
+test('liveness and readiness succeed, and static assets include license notices', async () => {
+  const health = await fetch(`${stack.origin}/healthz`);
+  assert.equal(health.status, 200);
+  assert.equal((await health.json()).status, 'ok');
+  const readiness = await fetch(`${stack.origin}/readyz`);
+  assert.equal(readiness.status, 200);
+  assert.equal((await readiness.json()).status, 'ready');
 
   const response = await fetch(stack.origin);
   assert.equal(response.status, 200);

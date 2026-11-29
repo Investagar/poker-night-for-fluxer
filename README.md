@@ -64,7 +64,7 @@ Commands ignore other communities, DMs, bots and webhooks. The bot needs to be a
 | `FLUXER_CLIENT_SECRET` | yes | OAuth client secret. |
 | `DATABASE_PATH` | yes | SQLite file path. Compose sets `/data/pokerbot.sqlite`. Its directory must be writable, because SQLite keeps `-wal`/`-shm` files beside it. |
 | `SESSION_SECONDS` | no | Session lifetime, 300–604800 (default 28800 = 8 hours). |
-| `ALLOW_INSECURE_LOCAL` | no | `true` allows plain HTTP for a local/LAN `PUBLIC_ORIGIN` and an HTTP `FLUXER_ORIGIN`. Development only. |
+| `ALLOW_INSECURE_LOCAL` | no | `true` allows plain HTTP for a local/LAN `PUBLIC_ORIGIN` and an HTTP `FLUXER_ORIGIN`, and plain `ws:` for the bot's optional Gateway connection (otherwise `wss:` only). Development only. |
 | `TRUSTED_PROXY_CIDRS` | no | Comma-separated proxy IPs/CIDRs whose `X-Forwarded-For` is trusted for rate limiting. Empty trusts none; `/0` is refused. |
 | `HOST`, `PORT` | no | Listen address (default `127.0.0.1:8080`; the image sets `0.0.0.0`). |
 
@@ -85,7 +85,7 @@ For local UI development, set `PUBLIC_ORIGIN=http://localhost:5173` and `ALLOW_I
 
 Automated tests never use `.env` or live Fluxer credentials. The fake service in `test/fake-fluxer.ts` covers discovery, OAuth, community membership and channel/message REST. Browser tests use `playwright-core` against the built app with isolated profiles; set `CHROMIUM_PATH` to an installed Chromium-compatible browser. The settlement scenario uses two mobile-width profiles and keyboard actions. `e2e/proxy.test.ts` needs `openssl` on `PATH`: it terminates TLS in front of the built app to check the secure session cookie, `no-store` headers, origin rejection and a WSS socket across the heartbeat interval. The unit/integration run includes an online SQLite backup restored into a separate app. The running app has no fake provider or demo login.
 
-The **Release checks** workflow runs the build, unit/integration tests, and Chromium suite on each push to `main` and on the exact pull request commit. It also runs the Linux container smoke and scans that same runtime image with Trivy. Any CRITICAL finding or detection of CVE-2026-111497 blocks release. No live Fluxer access is required.
+The **Release checks** workflow runs the build, unit/integration tests, and Chromium suite on each push to `main` and on the exact pull request commit. It also runs the Linux container smoke and scans that same runtime image with Trivy. Any CRITICAL finding or detection of CVE-2026-111497 blocks release. On trusted pushes to `main` or a `v*` release tag, a separate job publishes that exact tested image to GHCR under a full commit SHA tag and records the immutable digest in the run summary; pull request runs are validation-only and never publish. No live Fluxer access is required.
 
 ### Automated smoke checks
 
@@ -105,6 +105,7 @@ npm run build
 # .env with PUBLIC_ORIGIN=http://127.0.0.1:8080, ALLOW_INSECURE_LOCAL=true, and the matching callback registered
 npm start
 curl -fsS http://127.0.0.1:8080/healthz      # {"status":"ok"}
+curl -fsS http://127.0.0.1:8080/readyz       # {"status":"ready"} once discovery and bot guild membership checks pass
 ```
 
 Then sign in at `http://127.0.0.1:8080`, create a table, and open the invite link in a second browser profile. Press **Buy in** as the guest. From **Table master**, confirm the guest’s chip and cash amounts and approve the request, then fund the master’s seat. Pick a dealer, play through a hand, and restart mid-hand to verify that only the master can resume.
@@ -112,6 +113,37 @@ Then sign in at `http://127.0.0.1:8080`, create a table, and open the invite lin
 ## Deploy with Docker Compose
 
 Use the [operator guide](docs/operator.md#set-up-fluxer-and-the-host) to start an exact verified commit on an approved host. It covers Fluxer OAuth and bot setup, the [HTTPS reverse proxy](docs/operator.md#https-reverse-proxy), and the [upgrade and rollback procedure](docs/operator.md#upgrade-and-rollback).
+
+### Deploy by digest
+
+Every trusted push to `main` or a `v*` release tag publishes the image that passed the smoke test and Trivy scan to GHCR. CI records the immutable digest of that push in the workflow run summary (the `Publish tested image to GHCR` job). Deploy **by digest**, not by tag: a digest pins the exact bytes that were tested and scanned, and a digest can never be re-pointed.
+
+GHCR creates the package as private on the first successful push. To enable anonymous pulls, open the repository's **Packages** page, select `poker-night-for-fluxer`, then choose **Package settings → Change visibility → Public**.
+
+Find the digest in the workflow run's summary page, then pin it in your deployment. Kubernetes:
+
+```yaml
+image: ghcr.io/<owner>/<repo>@sha256:digest-from-summary
+```
+
+Docker Compose — replace the `build:` line in `compose.yaml` with a pinned `image:`:
+
+```yaml
+services:
+  pokerbot:
+    image: ghcr.io/<owner>/<repo>@sha256:digest-from-summary
+```
+
+Then run `docker compose pull && docker compose up -d`. A local rebuild does not reproduce the published digest. To roll back, follow the [operator guide](docs/operator.md#upgrade-and-rollback) and use the previous digest from its workflow summary.
+
+### Trivy maintenance
+
+The `Release checks` workflow downloads the Trivy binary from its GitHub release with `curl` and verifies it against a hard-coded sha256 checksum. Dependabot does not see that tarball, so bump both lines by hand in `.github/workflows/release-checks.yml`:
+
+1. The version appears twice in the download URL (`.../download/v<VERSION>/trivy_<VERSION>_Linux-64bit.tar.gz`).
+2. The checksum line feeds `sha256sum --check`: `printf '%s  %s\n' '<sha256>' "$archive"`.
+
+Get the checksum from the Trivy release's published checksums file; never compute it from the artifact you just downloaded, or a tampered download would pass its own check.
 
 ### Backup and restore
 
@@ -135,7 +167,9 @@ All JSON. State-changing requests need the session cookie (`__Host-pokerbot` ove
 | `GET /auth/login` | Redirects to Fluxer consent. Takes no caller-supplied redirect target. |
 | `GET /auth/callback` | Completes sign-in, then redirects to `/` or to `/?auth=<expired\|cancelled\|bot\|not-member\|busy\|fluxer-unavailable\|signin-failed>`. |
 | `POST /auth/logout` | Deletes the session and closes its sockets (`204`). |
-| `GET /api/session` | `{ user: { id, name, avatar } }`, or `401 signed-out` / `403 not-member`. |
+| `GET /healthz` | Liveness: `{ "status": "ok" }` while the process serves, even before Fluxer discovery succeeds. |
+| `GET /readyz` | Readiness: `200 { "status": "ready" }` once Fluxer discovery and bot guild membership checks pass; `503 { "status": "not-ready" }` until then. |
+| `GET /api/session` | `{ user: { id, name, avatar } }`, or `401 signed-out` / `403 not-member` / `503 fluxer-unavailable`. A `tableId` query parameter scopes the [outage policy](docs/operator.md#when-fluxer-is-unavailable) to that table. |
 | `GET /api/tables` | `{ tables: [{ id, hostName, host, players }] }`: open tables where you have a seat. |
 | `POST /api/tables` | Creates a table, seating the host at seat 1. Returns `{ tableId, invite }`. |
 | `GET /api/tables/:id` | Snapshot (below). `404` unless you are seated. |

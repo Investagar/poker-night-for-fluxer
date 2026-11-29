@@ -92,12 +92,12 @@ services:
     this.child.stderr!.on('data', (chunk) => { this.log += chunk; });
   }
 
-  /** Waits until the app answers /healthz and /auth/login really redirects to the Fluxer authorize URL. */
+  /** Waits for Fluxer startup and confirms sign-in redirects to the fake authorize URL. */
   private async ready(): Promise<void> {
     for (let i = 0; i < 300; i += 1) {
       try {
-        const health = await fetch(this.origin + '/healthz', { redirect: 'manual' });
-        if (health.ok) {
+        const ready = await fetch(this.origin + '/readyz', { redirect: 'manual' });
+        if (ready.ok) {
           const response = await fetch(this.origin + '/auth/login', { redirect: 'manual' });
           if (response.status === 302 && response.headers.get('location')?.startsWith(this.fake.origin + '/oauth2/authorize?')) return;
         }
