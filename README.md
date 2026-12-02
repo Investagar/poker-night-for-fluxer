@@ -41,6 +41,8 @@ A standalone browser table for private Texas Hold’em games. Friends stay in Fl
 
 At startup the app discovers the API, web app, and media endpoints from `FLUXER_ORIGIN/.well-known/fluxer` (preferring `api_public`, appending `/v1`). It then confirms that `FLUXER_BOT_TOKEN` belongs to a bot account. If discovery fails it retries with backoff. Meanwhile `/healthz` stays healthy and sign-in returns "Fluxer is unavailable".
 
+When discovery advertises a product name, logo, or theme color, Poker Night uses it on the sign-in page. Logos can come from the configured instance or its advertised media origin. Missing branding uses the default Fluxer appearance.
+
 ### Chat commands
 
 Set `FLUXER_BOT_COMMANDS=true` to enable the bot's Gateway connection. In the configured community:

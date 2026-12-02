@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Config } from './config.ts';
 import { Problem } from './errors.ts';
+import { DEFAULT_INSTANCE_BRANDING, type InstanceBranding } from './protocol.ts';
 
 export interface Member {
   id: string;
@@ -39,11 +40,35 @@ function object(value: unknown): Json {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : {};
 }
 
+function instanceBranding(document: Json, origin: string, media: string, schemes: string[]): InstanceBranding {
+  const branding = object(object(document.app_public).branding);
+  const name = typeof branding.product_name === 'string' ? branding.product_name.trim() : '';
+  const themeColor = typeof branding.theme_color === 'string' && /^#[0-9a-f]{6}$/i.test(branding.theme_color)
+    ? branding.theme_color.toLowerCase() : null;
+  const mediaOrigin = media ? new URL(media).origin : null;
+  let logoUrl: string | null = null;
+  for (const value of [branding.logo_url, branding.wordmark_url, branding.icon_url, branding.symbol_url]) {
+    if (typeof value !== 'string' || !value || value.length > 2048 || /[\s\\]/.test(value)) continue;
+    const url = URL.parse(value, origin);
+    if (url && schemes.includes(url.protocol) && !url.username && !url.password && !url.hash
+      && (url.origin === origin || url.origin === mediaOrigin)) {
+      logoUrl = url.href;
+      break;
+    }
+  }
+  return {
+    name: name && name.length <= 100 && !/[\p{Cc}\p{Bidi_Control}]/u.test(name) ? name : DEFAULT_INSTANCE_BRANDING.name,
+    logoUrl,
+    themeColor,
+  };
+}
+
 export class Fluxer {
   api = '';
   webapp = '';
   media = '';
   botId = '';
+  branding = DEFAULT_INSTANCE_BRANDING;
   /**
    * Gateway WebSocket URL from instance discovery, or '' when discovery never
    * published one or it is unusable under the configured security policy.
@@ -66,7 +91,8 @@ export class Fluxer {
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!response.ok) throw new Problem(503, 'fluxer-unavailable', `Fluxer discovery returned HTTP ${response.status}.`);
-    const endpoints = object(object(await response.json()).endpoints);
+    const document = object(await response.json());
+    const endpoints = object(document.endpoints);
     const schemes = this.config.allowInsecureLocal ? ['https:', 'http:'] : ['https:'];
     let api = endpoint(endpoints.api_public || endpoints.api, schemes);
     if (!api.endsWith('/v1')) api += '/v1';
@@ -96,6 +122,7 @@ export class Fluxer {
     this.api = api;
     this.webapp = webapp;
     this.media = media;
+    this.branding = instanceBranding(document, this.config.fluxerOrigin, media, schemes);
     this.gateway = gateway;
     this.botId = me.id;
   }

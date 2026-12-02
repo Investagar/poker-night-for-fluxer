@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { DEFAULT_CHIP_DENOMINATIONS, type EntryStatus, type TableSummary, type User } from '../server/protocol.ts';
+import { DEFAULT_CHIP_DENOMINATIONS, DEFAULT_INSTANCE_BRANDING, type EntryStatus, type InstanceBranding, type TableSummary, type User } from '../server/protocol.ts';
 import { api, ApiError } from './api.ts';
 import { useTableSocket } from './socket.ts';
 import { ChipLegend, DealControls, GameControls, HostControls } from './GameControls.tsx';
 import { Avatar, TableView } from './Table.tsx';
 import { BotPost } from './BotPost.tsx';
 import { History, HistoryIndex } from './History.tsx';
+import { InstanceName } from './branding.ts';
 
 type Route =
   | { name: 'home' }
@@ -31,14 +32,16 @@ function parseRoute(pathname: string): Route {
   return { name: 'home' };
 }
 
-const AUTH_NOTICES: Record<string, string> = {
-  expired: 'That sign-in attempt expired. Please try again.',
-  cancelled: 'Sign-in was cancelled.',
-  bot: 'Bot and system accounts cannot join a table.',
-  busy: 'Sign-in is busy right now. Try again in a minute.',
-  'fluxer-unavailable': 'Fluxer is unavailable right now. Try again shortly.',
-  'signin-failed': 'Fluxer could not complete sign-in. Please try again.',
-};
+function authNotice(code: string, name: string): string {
+  switch (code) {
+    case 'expired': return 'That sign-in attempt expired. Please try again.';
+    case 'cancelled': return 'Sign-in was cancelled.';
+    case 'bot': return 'Bot and system accounts cannot join a table.';
+    case 'busy': return 'Sign-in is busy right now. Try again in a minute.';
+    case 'fluxer-unavailable': return `${name} is unavailable right now. Try again shortly.`;
+    default: return `${name} could not complete sign-in. Please try again.`;
+  }
+}
 
 const inviteKey = (tableId: string) => `pokerbot-invite-link:${tableId}`;
 
@@ -72,7 +75,8 @@ export function App() {
   const [route, setRoute] = useState<Route>(() => parseRoute(location.pathname));
   const [user, setUser] = useState<User | null>(null);
   const [auth, setAuth] = useState<AuthState>('loading');
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<string | { authCode: string }>('');
+  const [branding, setBranding] = useState(DEFAULT_INSTANCE_BRANDING);
   /** Bot-managed table link pending sign-in; consumed once the host table loads. */
   const [manageIntent, setManageIntent] = useState<string | null>(() => {
     const initial = parseRoute(location.pathname);
@@ -85,6 +89,14 @@ export function App() {
   const navigate = useCallback((path: string) => {
     history.pushState(null, '', path);
     setRoute(parseRoute(path));
+  }, []);
+
+  useEffect(() => {
+    api<InstanceBranding>('/api/branding').then((brand) => {
+      if (typeof brand.name !== 'string') return;
+      setBranding(brand);
+      document.title = `Poker Night for ${brand.name}`;
+    }).catch(() => { /* Keep the default branding when discovery is unavailable. */ });
   }, []);
 
   useEffect(() => {
@@ -110,7 +122,7 @@ export function App() {
     const params = new URLSearchParams(location.search);
     const state = params.get('auth');
     if (state === 'not-member') setAuth('not-member');
-    else if (state) setNotice(AUTH_NOTICES[state] ?? AUTH_NOTICES['signin-failed']);
+    else if (state) setNotice({ authCode: state });
     if (state) history.replaceState(null, '', location.pathname);
 
     const onPop = () => setRoute(parseRoute(location.pathname));
@@ -154,6 +166,7 @@ export function App() {
 
   const signedIn = auth === 'signed-in' && user !== null;
   const atTable = signedIn && route.name === 'table';
+  const message = typeof notice === 'string' ? notice : authNotice(notice.authCode, branding.name);
   const title = (
     <h1><a href="/" onClick={(e) => { e.preventDefault(); navigate('/'); }}>
       <span className="brand-mark" aria-hidden="true">♠</span> Poker Night
@@ -183,43 +196,51 @@ export function App() {
           </>
         ) : (
           <>
-            <p className="eyebrow">The card room <span> / </span> Fluxer</p>
+            <p className="eyebrow">
+              The card room <span aria-hidden="true">/</span>
+              {branding.logoUrl && <img className="instance-logo" src={branding.logoUrl} alt=""
+                onError={(event) => { event.currentTarget.hidden = true; }} />}
+              <bdi>{branding.name}</bdi>
+            </p>
             {title}
             <p className="intro">A private table for Texas Hold’em with friends.</p>
           </>
         )}
       </header>
       <main ref={main} tabIndex={-1}>
-        {notice && <p className="notice" role="alert">{notice} <button type="button" className="link-button" onClick={() => setNotice('')}>Dismiss</button></p>}
-        {auth === 'loading' ? <p className="status-line" role="status">Checking your sign-in…</p>
-          : auth === 'not-member' ? <NotMember />
-          : !signedIn ? <SignedOut joining={route.name === 'join' || readPending() !== null} />
-          : route.name === 'join' ? <Join key={route.tableId} tableId={route.tableId} navigate={navigate} onSignedOut={lostSession} />
-          : route.name === 'history' ? <HistoryIndex navigate={navigate} />
-          : route.name === 'history-table' ? <History key={route.tableId} tableId={route.tableId} navigate={navigate} />
-          : route.name === 'table' ? <Table key={route.tableId} tableId={route.tableId} user={user} navigate={navigate} onSignedOut={lostSession}
-            autoOpenMaster={manageIntent === route.tableId} />
-          : <Home navigate={navigate} />}
+        <InstanceName.Provider value={branding.name}>
+          {message && <p className="notice" role="alert">{message} <button type="button" className="link-button" onClick={() => setNotice('')}>Dismiss</button></p>}
+          {auth === 'loading' ? <p className="status-line" role="status">Checking your sign-in…</p>
+            : auth === 'not-member' ? <NotMember instanceName={branding.name} />
+            : !signedIn ? <SignedOut branding={branding} joining={route.name === 'join' || readPending() !== null} />
+            : route.name === 'join' ? <Join key={route.tableId} tableId={route.tableId} navigate={navigate} onSignedOut={lostSession} />
+            : route.name === 'history' ? <HistoryIndex navigate={navigate} />
+            : route.name === 'history-table' ? <History key={route.tableId} tableId={route.tableId} navigate={navigate} />
+            : route.name === 'table' ? <Table key={route.tableId} tableId={route.tableId} user={user} navigate={navigate} onSignedOut={lostSession}
+              autoOpenMaster={manageIntent === route.tableId} />
+            : <Home navigate={navigate} />}
+        </InstanceName.Provider>
       </main>
     </div>
   );
 }
 
-function SignedOut({ joining }: { joining: boolean }) {
+function SignedOut({ joining, branding }: { joining: boolean; branding: InstanceBranding }) {
   return (
-    <section className="panel" aria-labelledby="signin-title">
+    <section className="panel" aria-labelledby="signin-title"
+      style={branding.themeColor ? { borderInlineStart: `4px solid ${branding.themeColor}` } : undefined}>
       <h2 id="signin-title">{joining ? 'Sign in to take your seat' : 'Sign in to play'}</h2>
-      <p>Poker Night is open to members of the community. Sign in with your Fluxer account to {joining ? 'join this table' : 'host or join a table'}.</p>
-      <a className="button primary" href="/auth/login">Sign in with Fluxer</a>
+      <p>Poker Night is open to members of the community. Sign in with your {branding.name} account to {joining ? 'join this table' : 'host or join a table'}.</p>
+      <a className="button primary" href="/auth/login">Sign in with {branding.name}</a>
     </section>
   );
 }
 
-function NotMember() {
+function NotMember({ instanceName }: { instanceName: string }) {
   return (
     <section className="panel" aria-labelledby="member-title">
       <h2 id="member-title">Join the community first</h2>
-      <p>Your Fluxer account is not a member of this table’s community. Ask the host for a community invite, join it in Fluxer, then sign in again.</p>
+      <p>Your {instanceName} account is not a member of this table’s community. Ask the host for a community invite, join it in {instanceName}, then sign in again.</p>
       <a className="button" href="/auth/login">Sign in again</a>
     </section>
   );

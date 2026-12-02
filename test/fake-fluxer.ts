@@ -53,6 +53,7 @@ export class FakeFluxer {
   failNext = 0;
   /** Origin advertised for API calls, e.g. one a container can reach. Defaults to `origin`. */
   apiOrigin = '';
+  branding: unknown;
   /** Gateway URL advertised by discovery; `''` hides it. */
   gateway = 'ws://unused.invalid';
   /** `true` when the bot is a member of its configured guild; `false` fails discovery verification. */
@@ -107,7 +108,13 @@ export class FakeFluxer {
     if (path === '/.well-known/fluxer') {
       return this.json(response, 200, {
         endpoints: { api: this.apiOrigin + '/api', webapp: this.origin, ...(this.gateway ? { gateway: this.gateway } : {}), media: this.origin + '/media' },
+        ...(this.branding === undefined ? {} : { app_public: { branding: this.branding } }),
       });
+    }
+    if (path === '/media/branding/test-logo.svg') {
+      response.writeHead(200, { 'content-type': 'image/svg+xml' })
+        .end('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="teal"/></svg>');
+      return;
     }
     if (path.startsWith('/login/')) {
       // Browser tests pick the signed-in Fluxer account by visiting this page first.
