@@ -16,6 +16,14 @@ export interface User {
   avatar: string | null;
 }
 
+export interface InstanceBranding {
+  name: string;
+  logoUrl: string | null;
+  themeColor: string | null;
+}
+
+export const DEFAULT_INSTANCE_BRANDING: InstanceBranding = { name: 'Fluxer', logoUrl: null, themeColor: null };
+
 /** Cards on the wire are rank + suit, e.g. `As`, `Td`, `2c`. */
 export type CardName = string;
 

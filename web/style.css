@@ -43,6 +43,10 @@ body { margin: 0; }
 }
 
 .eyebrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   font-size: 0.69rem;
   font-weight: 700;
   letter-spacing: 0.14em;
@@ -50,7 +54,8 @@ body { margin: 0; }
 }
 
 .eyebrow { color: var(--accent); margin: 0 0 12px; }
-.eyebrow span { padding-inline: 0.25em; }
+.eyebrow bdi { overflow-wrap: anywhere; }
+.instance-logo { max-width: 100px; max-height: 20px; object-fit: contain; }
 
 h1 {
   font: 750 clamp(2.4rem, 8vw, 4.5rem) / 1.03 system-ui, sans-serif;

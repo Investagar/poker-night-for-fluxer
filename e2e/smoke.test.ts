@@ -33,6 +33,11 @@ test('liveness and readiness succeed, and static assets include license notices'
   assert.match(response.headers.get('content-type') ?? '', /text\/html/);
   const html = await response.text();
   assert.match(html, /<!doctype html>/i);
+  assert.match(html, /<link rel="icon" type="image\/png" href="\/favicon\.png">/);
+  const favicon = await fetch(`${stack.origin}/favicon.png`);
+  assert.equal(favicon.status, 200);
+  assert.match(favicon.headers.get('content-type') ?? '', /image\/png/);
+  assert.equal(Buffer.from(await favicon.arrayBuffer()).subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
   const manifestMatch = /<script[^>]+src="([^"]+)"/.exec(html);
   assert.ok(manifestMatch, 'index.html references a bundled script');
   const script = await fetch(stack.origin + manifestMatch[1]);
@@ -114,4 +119,23 @@ test('two isolated fake-auth browser sessions create and join, and a restart res
   await host.page.keyboard.press('Escape');
   await host.context.close();
   await guest.context.close();
+});
+
+test('instance discovery brands sign-in while retaining the Poker Night favicon', async (t) => {
+  stack.fake.branding = { product_name: 'Gammy Land', logo_url: '/media/branding/test-logo.svg', theme_color: '#ec4899' };
+  await stack.restart();
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.goto(`${stack.origin}/history`);
+  await page.getByRole('link', { name: 'Sign in with Gammy Land' }).waitFor();
+  assert.equal(await page.title(), 'Poker Night for Gammy Land');
+  assert.equal(await page.locator('link[rel="icon"]').getAttribute('href'), '/favicon.png');
+  const logo = page.locator('.instance-logo');
+  assert.equal(await logo.evaluate(async (element) => {
+    const image = element as HTMLImageElement;
+    await image.decode();
+    return image.naturalWidth;
+  }), 16);
+  const panel = page.getByRole('region', { name: 'Sign in to play' });
+  assert.equal(await panel.evaluate((section) => getComputedStyle(section).borderInlineStartColor), 'rgb(236, 72, 153)');
 });

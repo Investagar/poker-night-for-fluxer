@@ -111,9 +111,10 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
 
   const wsOrigin = config.publicOrigin.replace(/^http/, 'ws');
   app.addHook('onRequest', async (request, reply) => {
-    const media = fluxer.media ? ' ' + new URL(fluxer.media).origin : '';
+    const imageOrigins = new Set([config.fluxerOrigin]);
+    if (fluxer.media) imageOrigins.add(new URL(fluxer.media).origin);
     reply.headers({
-      'content-security-policy': `default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'; img-src 'self' data:${media}; connect-src 'self' ${wsOrigin}`,
+      'content-security-policy': `default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'; img-src 'self' data: ${[...imageOrigins].join(' ')}; connect-src 'self' ${wsOrigin}`,
       'referrer-policy': 'no-referrer',
       'x-content-type-options': 'nosniff',
     });
@@ -167,6 +168,7 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
   };
 
   app.get('/healthz', async (_request, reply) => reply.header('cache-control', 'no-store').send({ status: 'ok' }));
+  app.get('/api/branding', async (_request, reply) => reply.header('cache-control', 'no-store').send(fluxer.branding));
   app.get('/readyz', async (_request, reply) => {
     const ready = fluxer.ready;
     return reply.header('cache-control', 'no-store').code(ready ? 200 : 503).send({ status: ready ? 'ready' : 'not-ready' });
