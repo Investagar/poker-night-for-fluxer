@@ -48,7 +48,7 @@ poker.example.com {
 
 Browser membership checks are cached for 30 seconds per player. A confirmed removal signs that player out everywhere and closes all their live connections without removing their seats or records. Open connections also close at session expiry, even if the browser is idle.
 
-If Fluxer cannot answer a membership check, a seated player with an unexpired session can still reload, reconnect, and make poker moves at a table with an unpaused hand or a scheduled next deal, for at most five minutes after their last successful check in this process. Failed checks do not extend that window. Sign-in, lobby and history access, joining, notifications, invite changes, and host commands still require a current membership check. Server turn timers continue as usual, including after grace ends.
+During live play, an already connected player’s moves and table updates use their last verified membership while a stale check refreshes in the background. If Fluxer is unavailable, a seated player with an unexpired session can still reload, reconnect, and play at a table with an unpaused hand or a scheduled next deal, for at most five minutes after the last successful check in this process. Failed checks do not extend that window. Sign-in, lobby and history access, joining, notifications, invite changes, and host commands still require a current membership check. Server turn timers continue as usual, including after grace ends.
 
 ## Upgrade and rollback
 

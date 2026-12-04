@@ -115,7 +115,7 @@ function EntryRequests({ snapshot, send, disabled }: { snapshot: Snapshot; send:
       </p>
       <ul aria-label="Pending entry requests">
         {requests.map((request) => (
-          <EntryApproval key={`${request.id}:${settings.currency}:${settings.startingChips}:${settings.buyInMinor}`}
+          <EntryApproval key={`${request.id}:${settings.currency}`}
             request={request} settings={settings} send={send} disabled={disabled || hand !== null} />
         ))}
       </ul>
@@ -129,6 +129,7 @@ function EntryApproval({ request, settings, send, disabled }: {
   request: EntryRequest; settings: Settings; send: GameControlsProps['send']; disabled: boolean;
 }) {
   const [confirmed, setConfirmed] = useState(false);
+  const [amountsReady, setAmountsReady] = useState(false);
   const ready = request.remaining === 0;
   return (
     <li>
@@ -138,7 +139,7 @@ function EntryApproval({ request, settings, send, disabled }: {
       </span>
       <form className="entry-approval" onSubmit={(event) => {
         event.preventDefault();
-        if (disabled || !ready || !confirmed) return;
+        if (disabled || !ready || !amountsReady || !confirmed) return;
         const data = new FormData(event.currentTarget);
         setConfirmed(false);
         send({
@@ -147,9 +148,14 @@ function EntryApproval({ request, settings, send, disabled }: {
         });
       }}>
         {ready && <>
-          <IssuanceFields settings={settings} disabled={disabled} onChange={() => setConfirmed(false)} />
+          <IssuanceFields settings={settings} prefill={false} disabled={disabled} onChange={(event) => {
+            const fields = event.currentTarget.form?.querySelectorAll<HTMLInputElement>('input[type="number"]');
+            setAmountsReady(fields !== undefined && Array.from(fields).every((field) => field.validity.valid));
+            setConfirmed(false);
+          }} />
+          <p className="hint">Enter both amounts. Use 0 recorded cash for play money.</p>
           <label className="confirm-row">
-            <input type="checkbox" required checked={confirmed} disabled={disabled}
+            <input type="checkbox" required checked={confirmed} disabled={disabled || !amountsReady}
               onChange={(event) => setConfirmed(event.currentTarget.checked)} /> I confirm this entry and chip issuance.
           </label>
         </>}
@@ -241,19 +247,21 @@ function GiveChips({ snapshot, send, disabled }: { snapshot: Snapshot; send: Gam
   );
 }
 
-function IssuanceFields({ settings, disabled, onChange }: { settings: Settings; disabled: boolean; onChange: () => void }) {
+function IssuanceFields({ settings, disabled, onChange, prefill = true }: {
+  settings: Settings; disabled: boolean; onChange: React.ChangeEventHandler<HTMLInputElement>; prefill?: boolean;
+}) {
   const id = useId();
   return (
     <>
       <div className="host-field">
         <label htmlFor={`${id}-chips`}>Chips (chip units)</label>
         <input id={`${id}-chips`} name="chips" type="number" inputMode="numeric" min={1} max={MAX_CHIPS}
-          disabled={disabled} required defaultValue={settings.startingChips} onChange={onChange} />
+          disabled={disabled} required defaultValue={prefill ? settings.startingChips : undefined} onChange={onChange} />
       </div>
       <div className="host-field">
         <label htmlFor={`${id}-amount`}>Recorded cash ({settings.currency} minor units)</label>
         <input id={`${id}-amount`} name="amountMinor" type="number" inputMode="numeric" min={0} max={MAX_MINOR}
-          disabled={disabled} required defaultValue={settings.buyInMinor} onChange={onChange} />
+          disabled={disabled} required defaultValue={prefill ? settings.buyInMinor : undefined} onChange={onChange} />
       </div>
     </>
   );
@@ -394,25 +402,15 @@ function Corrections({ snapshot, send, disabled, editable }: {
   );
 }
 
-/** Public chip values legend: every seat's stack in chip units plus the editable denomination reference. */
-export function ChipLegend({ snapshot, editable }: { snapshot: Snapshot; editable: ChipDenominations }) {
-  const seated = snapshot.seats.filter((s): s is SeatView => s !== null && s.stack > 0);
-  if (!seated.length) return null;
+/** Public denomination key, including on an unfunded table. */
+export function ChipLegend({ denominations }: { denominations: ChipDenominations }) {
   return (
-    <details className="chip-legend">
-      <summary>Chip values</summary>
-      <p className="hint">One white chip equals 1 unit. Chip values apply to future stacks only.</p>
+    <section className="chip-legend" aria-label="Chip values">
+      <h2>Chip values</h2>
       <ul className="chip-values">
-        {CHIP_COLORS.map((color) => <li key={color}><span className={`chip-dot ${color}`} aria-hidden="true" /> {color}: {editable[color]}</li>)}
+        {CHIP_COLORS.map((color) => <li key={color}><span className={`chip-dot ${color}`} aria-hidden="true" /> {color}: {denominations[color]}</li>)}
       </ul>
-      <table className="ledger-totals">
-        <caption className="visually-hidden">Chip stacks in chip units</caption>
-        <thead><tr><th scope="col">Player</th><th scope="col">Chips</th></tr></thead>
-        <tbody>{seated.map((s) => (
-          <tr key={s.userId}><th scope="row">{s.name}</th><td>{s.stack.toLocaleString()}</td></tr>
-        ))}</tbody>
-      </table>
-    </details>
+    </section>
   );
 }
 
@@ -470,6 +468,7 @@ function BettingActions({ hand, options, stack, disabled, send }: {
   send: GameControlsProps['send'];
 }) {
   const sizing = options.raise;
+  const fixedAllIn = sizing !== null && sizing.min === sizing.max;
   const [amount, setAmount] = useState(sizing ? String(sizing.min) : '');
   const [editing, setEditing] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -491,15 +490,19 @@ function BettingActions({ hand, options, stack, disabled, send }: {
       <div className="action-row" role="group" aria-label="Betting actions">
         {options.fold && <button type="button" className="button" disabled={disabled} onClick={() => act('fold')}>Fold</button>}
         {options.check && <button type="button" className="button primary" disabled={disabled} onClick={() => act('check')}>Check</button>}
-        {options.call > 0 && <button type="button" className="button primary" disabled={disabled} onClick={() => act('call')}>Call {options.call}</button>}
-        {sizing ? (
+        {options.call > 0 && <button type="button" className="button primary" disabled={disabled} onClick={() => act('call')}>
+          Call {options.call}{options.call === stack ? ' (all-in)' : ''}
+        </button>}
+        {sizing && (fixedAllIn ? (
+          <button type="button" className="button danger" disabled={disabled} onClick={() => act('allin')}>
+            All-in{sizing.kind === 'raise' ? ' to' : ''} {sizing.max}
+          </button>
+        ) : (
           <button ref={toggle} type="button" className="button" disabled={disabled} aria-expanded={editing}
             aria-controls={editing ? editorId : undefined} onClick={editing ? close : () => setEditing(true)}>{sizeLabel}</button>
-        ) : stack > 0 && options.call === stack && (
-          <button type="button" className="button" disabled={disabled} onClick={() => act('allin')}>All-in</button>
-        )}
+        ))}
       </div>
-      {editing && sizing && (
+      {editing && sizing && !fixedAllIn && (
         <form id={editorId} className="bet-editor" aria-label={`${sizeLabel} amount`} onSubmit={(event) => {
           event.preventDefault();
           if (!disabled && valid) act(sizing.kind, chips);

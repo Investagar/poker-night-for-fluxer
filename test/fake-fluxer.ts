@@ -47,6 +47,8 @@ export class FakeFluxer {
   onPost: (message: FakeMessage) => void = () => {};
   /** Optional barrier for a channel lookup that is still in flight. */
   onChannelCheck: (() => Promise<void>) | null = null;
+  /** Optional barrier for a player membership lookup. */
+  onMemberCheck: ((userId: string) => Promise<void>) | null = null;
   /** First error an `onPost` observer threw, so a test can rethrow it even when the app saw only HTTP 500. */
   postError: unknown = null;
   /** The fake receives `failNext` failures once, then serves requests again. */
@@ -201,6 +203,7 @@ export class FakeFluxer {
     const member = /^\/api\/v1\/guilds\/(\d+)\/members\/(\d+)$/.exec(path);
     if (member) {
       this.memberLookups += 1;
+      if (this.onMemberCheck) await this.onMemberCheck(member[2]);
       if (this.outage) return this.json(response, 503, { code: 'SERVICE_UNAVAILABLE' });
       const user = this.users.get(member[2]);
       if (member[1] !== GUILD_ID || !this.botMember) return this.json(response, 404, { code: 'UNKNOWN_GUILD' });

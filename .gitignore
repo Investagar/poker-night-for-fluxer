@@ -9,3 +9,7 @@ e2e/artifacts/
 # Local planning and agent handoff
 /SPEC.md
 /AGENT-*.md
+
+# Private project tooling and generated indexes
+/.omp/
+/.codebase-memory/

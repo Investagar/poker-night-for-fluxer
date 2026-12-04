@@ -39,7 +39,6 @@ test('host grants per-seat values and repairs a cash typo through audited correc
   await activate(host, button(host, 'Save settings'));
   await host.keyboard.press('Escape');
   // The public chip values legend shows numeric values to everyone.
-  await host.getByText('Chip values', { exact: true }).click();
   await host.getByText('red: 5', { exact: true }).waitFor();
 
   // The invite lives in the host's Invite dialog; nothing is posted to Fluxer automatically.
@@ -56,16 +55,18 @@ test('host grants per-seat values and repairs a cash typo through audited correc
   await activate(host, button(host, 'Table master'));
   const request = host.getByRole('list', { name: 'Pending entry requests' }).getByRole('listitem').first();
   await request.getByText('Player 2 · ready to enter').waitFor();
+  const approval = request.getByRole('button', { name: 'Approve' });
+  assert.equal(await approval.isDisabled(), true);
   await keyboardField(host, 'Chips (chip units)', '875');
+  assert.equal(await approval.isDisabled(), true, 'approval still requires an explicit cash amount');
   await keyboardField(host, 'Recorded cash (USD minor units)', '1375');
   await confirmCheckbox(host, 'I confirm this entry and chip issuance.');
   assert.ok(await request.evaluate((node) => node.scrollWidth <= node.clientWidth));
   await request.screenshot({ path: join(artifacts, 'entry-approval-mobile.png') });
-  await activate(host, request.getByRole('button', { name: 'Approve' }));
+  await activate(host, approval);
   await guest.getByRole('list', { name: 'Seats' }).getByRole('listitem').nth(1).getByText('You').waitFor();
   await guest.getByText(/Ready to play · 875 chips/).waitFor();
-  // The legend is public once a seat holds chips; a guest never sees the Table master controls.
-  await guest.getByText('Chip values', { exact: true }).click();
+  // The denomination key is public; a guest never sees the Table master controls.
   await guest.getByText('red: 5', { exact: true }).waitFor();
   assert.equal(await guest.getByRole('button', { name: 'Table master' }).count(), 0);
   await host.keyboard.press('Escape');
@@ -137,7 +138,7 @@ test('keyboard-only mobile settlement, private history, and authorized Fluxer po
   await host.getByText(/Ready to play/).waitFor();
   await guest.goto(invite);
   await activate(guest, link(guest, 'Sign in with Fluxer'));
-  await buyInAndWaitForSeat(guest, host);
+  await buyInAndWaitForSeat(guest, host, 2, 1200);
 
   await focusWithKeyboard(host, host.getByLabel('Initial dealer'));
   await host.keyboard.press('Home');
@@ -243,7 +244,7 @@ test('the master repairs an unplayed stack and voids a wrong-seat grant', { time
   await host.getByText(/voided: Wrong seat: nobody asked for these/).waitFor();
   await host.keyboard.press('Escape');
   // The voided grant leaves that seat empty again, and the master is told to reissue from the panel.
-  await host.getByText(/You are out of chips\. The table master can give you chips between hands\./).waitFor();
+  await host.getByText(/Waiting for the table master to give you chips/).waitFor();
   await host.getByText('Two players with chips are needed to start.').waitFor();
   await host.screenshot({ path: join(artifacts, 'corrections-unplayed.png'), fullPage: true });
 });

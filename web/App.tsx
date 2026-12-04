@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { DEFAULT_CHIP_DENOMINATIONS, DEFAULT_INSTANCE_BRANDING, type EntryStatus, type InstanceBranding, type TableSummary, type User } from '../server/protocol.ts';
 import { api, ApiError } from './api.ts';
 import { useTableSocket } from './socket.ts';
@@ -11,7 +11,7 @@ import { InstanceName } from './branding.ts';
 type Route =
   | { name: 'home' }
   | { name: 'table'; tableId: string; manage: boolean }
-  | { name: 'join'; tableId: string; manage: false }
+  | { name: 'join'; tableId: string; manage: false; inviteToken?: string }
   | { name: 'history' }
   | { name: 'history-table'; tableId: string };
 
@@ -61,6 +61,20 @@ function readPending(): { tableId: string; token: string } | null {
   }
 }
 
+function currentInviteToken(): string | null {
+  const token: unknown = history.state?.inviteToken;
+  return typeof token === 'string' ? token : null;
+}
+
+function readRoute(): Route {
+  const route = parseRoute(location.pathname);
+  if (route.name !== 'join') return route;
+  const fragment = location.hash.slice(1);
+  if (fragment) history.replaceState({ inviteToken: fragment }, '', `/join/${route.tableId}`);
+  const inviteToken = currentInviteToken();
+  return inviteToken ? { ...route, inviteToken } : route;
+}
+
 /** The bot's own-table manage link survives the OAuth redirect inside this tab; it names only this table. */
 function readPendingMaster(): string | null {
   try {
@@ -77,6 +91,10 @@ export function App() {
   const [auth, setAuth] = useState<AuthState>('loading');
   const [notice, setNotice] = useState<string | { authCode: string }>('');
   const [branding, setBranding] = useState(DEFAULT_INSTANCE_BRANDING);
+  const [signingOut, setSigningOut] = useState<'checking' | 'confirming' | null>(null);
+  const signOutDialog = useRef<HTMLDialogElement>(null);
+  const signOutTitle = useId();
+  const signOutWarning = useId();
   /** Bot-managed table link pending sign-in; consumed once the host table loads. */
   const [manageIntent, setManageIntent] = useState<string | null>(() => {
     const initial = parseRoute(location.pathname);
@@ -86,9 +104,9 @@ export function App() {
   const main = useRef<HTMLElement>(null);
   const previousRoute = useRef(route);
 
-  const navigate = useCallback((path: string) => {
-    history.pushState(null, '', path);
-    setRoute(parseRoute(path));
+  const navigate = useCallback((path: string, inviteToken?: string) => {
+    history.pushState(inviteToken ? { inviteToken } : null, '', path);
+    setRoute(readRoute());
   }, []);
 
   useEffect(() => {
@@ -107,13 +125,9 @@ export function App() {
   }, [route]);
 
   useEffect(() => {
-    // The invite token lives only in the fragment; keep it in this tab and take it out of the address bar.
-    const initial = parseRoute(location.pathname);
-    const token = location.hash.slice(1);
-    if (initial.name === 'join' && token) {
-      sessionStorage.setItem(PENDING_INVITE, JSON.stringify({ tableId: initial.tableId, token }));
-      history.replaceState(null, '', `/join/${initial.tableId}`);
-    }
+    // Keep an invite on this history entry, not as a redirect on unrelated pages.
+    const initial = readRoute();
+    if (initial.name === 'join') setRoute(initial);
     // Keep a bot-managed table link across the sign-in redirect, then clean the address bar.
     if (initial.name === 'table' && initial.manage) {
       sessionStorage.setItem(PENDING_MASTER, initial.tableId);
@@ -125,7 +139,7 @@ export function App() {
     else if (state) setNotice({ authCode: state });
     if (state) history.replaceState(null, '', location.pathname);
 
-    const onPop = () => setRoute(parseRoute(location.pathname));
+    const onPop = () => setRoute(readRoute());
     addEventListener('popstate', onPop);
     if (state !== 'not-member') {
       const sessionPath = initial.name === 'table' ? `/api/session?tableId=${initial.tableId}` : '/api/session';
@@ -134,8 +148,9 @@ export function App() {
           setUser(me);
           setAuth('signed-in');
           const pending = readPending();
-          if (pending && parseRoute(location.pathname).name !== 'join') {
-            navigate(`/join/${pending.tableId}`);
+          sessionStorage.removeItem(PENDING_INVITE);
+          if (pending && parseRoute(location.pathname).name === 'home') {
+            navigate(`/join/${pending.tableId}`, pending.token);
           } else if (readPendingMaster() && parseRoute(location.pathname).name !== 'table') {
             navigate(`/tables/${readPendingMaster()}/manage`);
           }
@@ -153,14 +168,29 @@ export function App() {
     setAuth(state);
   }, []);
 
-  const signOut = async () => {
+  const rememberInviteForSignIn = () => {
+    if (route.name !== 'join') return;
+    const token = currentInviteToken();
+    if (token) sessionStorage.setItem(PENDING_INVITE, JSON.stringify({ tableId: route.tableId, token }));
+  };
+
+  const signOut = async (confirmed = false) => {
+    if (signingOut) return;
+    setSigningOut(confirmed ? 'confirming' : 'checking');
     try {
-      await api('/auth/logout', {});
+      await api('/auth/logout', { confirm: confirmed });
       setUser(null);
       setAuth('signed-out');
       navigate('/');
     } catch (e) {
+      if (e instanceof ApiError && e.code === 'confirm-sign-out') {
+        signOutDialog.current?.showModal();
+        return;
+      }
+      signOutDialog.current?.close();
       setNotice((e as Error).message);
+    } finally {
+      setSigningOut(null);
     }
   };
 
@@ -182,9 +212,21 @@ export function App() {
               <div className="account">
                 <Avatar name={user.name} src={user.avatar} />
                 <span className="account-name">{user.name}</span>
-                <button type="button" className="link-button" onClick={signOut}>Sign out</button>
+                <button type="button" className="link-button" aria-disabled={signingOut !== null}
+                  onClick={() => void signOut()}>Sign out</button>
               </div>
             </div>
+            <dialog ref={signOutDialog} className="table-dialog" aria-labelledby={signOutTitle} aria-describedby={signOutWarning}
+              onCancel={(event) => { if (signingOut === 'confirming') event.preventDefault(); }}>
+              <div className="dialog-head"><h2 id={signOutTitle}>Sign out during a hand?</h2></div>
+              <p id={signOutWarning}>The hand will continue after you sign out. If you miss a turn, the table will check or fold for you. Two missed turns in a row mark you Away.</p>
+              <div className="button-row">
+                <button type="button" className="button primary" disabled={signingOut === 'confirming'}
+                  onClick={() => signOutDialog.current?.close()}>Stay signed in</button>
+                <button type="button" className="button danger" disabled={signingOut === 'confirming'}
+                  onClick={() => void signOut(true)}>Sign out anyway</button>
+              </div>
+            </dialog>
             {!atTable && (
               <nav className="app-nav" aria-label="Poker Night">
                 <a href="/" aria-current={route.name === 'home' ? 'page' : undefined}
@@ -212,8 +254,9 @@ export function App() {
           {message && <p className="notice" role="alert">{message} <button type="button" className="link-button" onClick={() => setNotice('')}>Dismiss</button></p>}
           {auth === 'loading' ? <p className="status-line" role="status">Checking your sign-in…</p>
             : auth === 'not-member' ? <NotMember instanceName={branding.name} />
-            : !signedIn ? <SignedOut branding={branding} joining={route.name === 'join' || readPending() !== null} />
-            : route.name === 'join' ? <Join key={route.tableId} tableId={route.tableId} navigate={navigate} onSignedOut={lostSession} />
+            : !signedIn ? <SignedOut branding={branding} joining={route.name === 'join' || readPending() !== null} onSignIn={rememberInviteForSignIn} />
+            : route.name === 'join' ? <Join key={`${route.tableId}:${route.inviteToken ?? ''}`} tableId={route.tableId}
+              inviteToken={route.inviteToken} navigate={navigate} onSignedOut={lostSession} />
             : route.name === 'history' ? <HistoryIndex navigate={navigate} />
             : route.name === 'history-table' ? <History key={route.tableId} tableId={route.tableId} navigate={navigate} />
             : route.name === 'table' ? <Table key={route.tableId} tableId={route.tableId} user={user} navigate={navigate} onSignedOut={lostSession}
@@ -225,13 +268,13 @@ export function App() {
   );
 }
 
-function SignedOut({ joining, branding }: { joining: boolean; branding: InstanceBranding }) {
+function SignedOut({ joining, branding, onSignIn }: { joining: boolean; branding: InstanceBranding; onSignIn: () => void }) {
   return (
     <section className="panel" aria-labelledby="signin-title"
       style={branding.themeColor ? { borderInlineStart: `4px solid ${branding.themeColor}` } : undefined}>
       <h2 id="signin-title">{joining ? 'Sign in to take your seat' : 'Sign in to play'}</h2>
       <p>Poker Night is open to members of the community. Sign in with your {branding.name} account to {joining ? 'join this table' : 'host or join a table'}.</p>
-      <a className="button primary" href="/auth/login">Sign in with {branding.name}</a>
+      <a className="button primary" href="/auth/login" onClick={onSignIn}>Sign in with {branding.name}</a>
     </section>
   );
 }
@@ -301,21 +344,28 @@ const JOIN_ERRORS: Record<string, string> = {
   'entry-queue-full': 'Too many players are waiting for this table. Try again later.',
 };
 
-function Join({ tableId, navigate, onSignedOut }: {
+function Join({ tableId, inviteToken, navigate, onSignedOut }: {
   tableId: string;
+  inviteToken?: string;
   navigate: (path: string) => void;
   onSignedOut: (reason: 'signed-out' | 'not-member') => void;
 }) {
-  const [token, setToken] = useState(() => {
-    const pending = readPending();
-    return pending?.tableId === tableId ? pending.token : null;
-  });
+  const [token, setToken] = useState(inviteToken ?? null);
   const [status, setStatus] = useState<EntryStatus | null>(token ? { status: 'none' } : null);
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const phase = status?.status;
   const statusPath = `/api/tables/${tableId}/entry-request`;
   const tablePath = `/tables/${tableId}`;
+  const clearInvite = () => {
+    history.replaceState(null, '');
+    setToken(null);
+  };
 
   useEffect(() => {
     if (phase !== undefined && phase !== 'waiting') return;
@@ -332,6 +382,7 @@ function Join({ tableId, navigate, onSignedOut }: {
       } catch (e) {
         if (!active) return;
         if (e instanceof ApiError && e.status === 401) return onSignedOut('signed-out');
+        if (e instanceof ApiError && e.code === 'not-member') return onSignedOut('not-member');
         setError('Could not reach the table server. Retrying…');
         timer = window.setTimeout(check, 2000);
       }
@@ -350,11 +401,12 @@ function Join({ tableId, navigate, onSignedOut }: {
     setSending(true);
     try {
       const next = await api<EntryStatus>(`/api/tables/${tableId}/join`, { token });
-      sessionStorage.removeItem(PENDING_INVITE);
-      setToken(null);
+      if (!mounted.current) return;
+      clearInvite();
       if (next.status === 'seated') navigate(tablePath);
       else setStatus(next);
     } catch (e) {
+      if (!mounted.current) return;
       const err = e as ApiError;
       if (err.status === 401) return onSignedOut('signed-out');
       if (err.code === 'not-member') return onSignedOut('not-member');
@@ -362,7 +414,7 @@ function Join({ tableId, navigate, onSignedOut }: {
         ? 'The table server could not be reached. Try again.'
         : JOIN_ERRORS[err.code] ?? err.message);
     } finally {
-      setSending(false);
+      if (mounted.current) setSending(false);
     }
   };
 
@@ -371,7 +423,7 @@ function Join({ tableId, navigate, onSignedOut }: {
 
   return (
     <section className="panel" aria-labelledby="join-title" aria-live="polite">
-      <h2 id="join-title">{problem && phase === 'none' ? 'Could not join this table' : 'Take your seat'}</h2>
+      <h2 id="join-title">{phase === 'closed' ? 'This table has closed' : problem && phase === 'none' ? 'Could not join this table' : 'Take your seat'}</h2>
       {problem && <p role="alert">{problem}</p>}
       {phase === undefined && !error && <p className="status-line" role="status">Checking your entry request…</p>}
       {canRequest && (
@@ -390,12 +442,14 @@ function Join({ tableId, navigate, onSignedOut }: {
         </>
       )}
       {status?.status === 'declined' && (
-        <>
-          <p role="status">The Table master declined this buy-in request. You can ask again with a fresh invite link.</p>
-          <a className="button" href="/" onClick={(e) => { e.preventDefault(); navigate('/'); }}>Back to your tables</a>
-        </>
+        <p role="status">The Table master declined this buy-in request. You can ask again with a fresh invite link.</p>
       )}
-      {problem && phase === 'none' && <a className="button" href="/" onClick={(e) => { e.preventDefault(); navigate('/'); }}>Back to your tables</a>}
+      {phase === 'closed' && <p role="status">Your buy-in request is no longer active.</p>}
+      <a className="button" href="/" onClick={(e) => {
+        e.preventDefault();
+        clearInvite();
+        navigate('/');
+      }}>Back to your tables</a>
     </section>
   );
 }
@@ -468,7 +522,7 @@ function Table({ tableId, user, navigate, onSignedOut, autoOpenMaster }: {
         <GameControls snapshot={snapshot} disabled={disabled} send={send} />
         {host && <DealControls snapshot={snapshot} disabled={disabled} send={send} />}
       </TableView>
-      <ChipLegend snapshot={snapshot} editable={denominations} />
+      <ChipLegend denominations={denominations} />
     </>
   );
 }

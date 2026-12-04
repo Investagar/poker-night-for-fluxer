@@ -35,26 +35,34 @@ export function HistoryIndex({ navigate }: { navigate: Navigate }) {
 
 export const LABELS = { 'buy-in': 'Buy-in', rebuy: 'Rebuy', 'cash-out': 'Cash-out' };
 
+type HistoryCursor = { before: number | null; beforeHand: number | null };
+
 export function History({ tableId, navigate }: { tableId: string; navigate: Navigate }) {
-  const [record, setRecord] = useState<LedgerView | null>(null);
-  const [error, setError] = useState('');
-  const [before, setBefore] = useState<number | null>(null);
-  const [beforeHand, setBeforeHand] = useState<number | null>(null);
+  const [request, setRequest] = useState<HistoryCursor>({ before: null, beforeHand: null });
+  const [page, setPage] = useState<{ cursor: HistoryCursor; record: LedgerView } | null>(null);
+  const [failure, setFailure] = useState<{ cursor: HistoryCursor; message: string } | null>(null);
+  const error = failure?.cursor === request ? failure.message : '';
+  const loading = page?.cursor !== request && !error;
+  const record = page?.record;
   useEffect(() => {
     let active = true;
     const query = new URLSearchParams();
-    if (before !== null) query.set('before', String(before));
-    if (beforeHand !== null) query.set('beforeHand', String(beforeHand));
+    if (request.before !== null) query.set('before', String(request.before));
+    if (request.beforeHand !== null) query.set('beforeHand', String(request.beforeHand));
     api<LedgerView>(`/api/history/${tableId}?${query}`).then((result) => {
-      if (active) setRecord(result);
-    }).catch((reason: Error) => { if (active) setError(reason.message); });
+      if (active) setPage({ cursor: request, record: result });
+    }).catch((reason: Error) => { if (active) setFailure({ cursor: request, message: reason.message }); });
     return () => { active = false; };
-  }, [tableId, before, beforeHand]);
+  }, [tableId, request]);
 
   return (
     <>
       <a className="button" href="/history" onClick={(event) => { event.preventDefault(); navigate('/history'); }}>All table history</a>
-      {error ? <p className="notice" role="alert">{error}</p> : !record ? <p role="status">Loading ledger and hand history…</p> : (
+      {error && <p className="notice"><span role="alert">{error}</span>{' '}
+        <button type="button" className="link-button" onClick={() => setRequest({ ...request })}>Retry</button>
+      </p>}
+      {loading && <p role="status">Loading ledger and hand history…</p>}
+      {page && record && (
         <>
           <section className="panel" aria-labelledby="ledger-title">
             <h2 id="ledger-title">Settlement ledger</h2>
@@ -84,8 +92,10 @@ export function History({ tableId, navigate }: { tableId: string; navigate: Navi
               </li>)}
             </ol> : <p>No journal entries.</p>}
             <div className="button-row">
-              {record.next !== null && <button type="button" className="button" onClick={() => setBefore(record.next)}>Older entries</button>}
-              {before !== null && <button type="button" className="button" onClick={() => setBefore(null)}>Latest entries</button>}
+              {record.next !== null && <button type="button" className="button" disabled={loading}
+                onClick={() => setRequest({ ...page.cursor, before: record.next })}>Older entries</button>}
+              {page.cursor.before !== null && <button type="button" className="button" disabled={loading}
+                onClick={() => setRequest({ ...page.cursor, before: null })}>Latest entries</button>}
             </div>
           </section>
           <section className="panel" aria-labelledby="hands-title">
@@ -95,8 +105,10 @@ export function History({ tableId, navigate }: { tableId: string; navigate: Navi
               <HandResult last={hand} />
             </details>) : <p>No completed hands recorded.</p>}
             <div className="button-row">
-              {record.nextHand !== null && <button type="button" className="button" onClick={() => setBeforeHand(record.nextHand)}>Older hands</button>}
-              {beforeHand !== null && <button type="button" className="button" onClick={() => setBeforeHand(null)}>Latest hands</button>}
+              {record.nextHand !== null && <button type="button" className="button" disabled={loading}
+                onClick={() => setRequest({ ...page.cursor, beforeHand: record.nextHand })}>Older hands</button>}
+              {page.cursor.beforeHand !== null && <button type="button" className="button" disabled={loading}
+                onClick={() => setRequest({ ...page.cursor, beforeHand: null })}>Latest hands</button>}
             </div>
           </section>
         </>

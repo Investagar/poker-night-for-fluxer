@@ -170,3 +170,48 @@ test('a Fluxer outage allows bounded live play but blocks host actions and unrel
   local.clock.now += 5_000;
   assert.equal((await request(local, 'GET', '/api/history', hostCookie)).statusCode, 200, 'outages do not revoke the session');
 });
+
+test('a live action advances both the ack and snapshot while a stale membership check is in flight', { timeout: 5000 }, async (t) => {
+  const local = await harness();
+  t.after(() => local.close());
+  const localPort = await listen(local);
+  const master = await signIn(local, '1001');
+  const opponent = await signIn(local, '1002');
+  const created = (await request(local, 'POST', '/api/tables', master)).json<{ tableId: string; invite: string }>();
+  await admitGuest(local, created.tableId, '1002', opponent, created.invite);
+  assert.equal(local.play.command('1001', created.tableId, 'fund-host',
+    { type: 'buyin', userId: '1001', chips: 1000, amountMinor: 0, currency: 'USD' }).ok, true);
+  const socket = await connect(localPort, created.tableId, { origin: ORIGIN, cookie: master });
+  t.after(() => socket.ws.close());
+  await socket.next((message) => message.type === 'snapshot');
+  local.clock.now += 29_000;
+  assert.equal(local.play.command('1001', created.tableId, 'start-hand', { type: 'start', dealer: 1 }).ok, true);
+  const starting = await socket.next((message) => message.type === 'snapshot' && message.hand !== null);
+  assert.ok(starting.hand && starting.hand.toAct === 1);
+  local.clock.now += 2_000;
+  const checking = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let lookups = 0;
+  local.fake.onMemberCheck = async (userId) => {
+    if (userId !== '1001') return;
+    lookups += 1;
+    checking.resolve();
+    await release.promise;
+  };
+  try {
+    const { id: handId, turn } = starting.hand;
+    socket.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, type: 'command', id: 'call-blind',
+      command: { type: 'act', handId, turn, action: 'call' } }));
+    await checking.promise;
+    // The server broadcasts committed state before acknowledging its command.
+    const advanced = await socket.next((message) => message.type === 'snapshot' && message.hand?.toAct === 2);
+    assert.equal(advanced.hand?.currentBet, 10);
+    assert.equal((await socket.next((message) => message.type === 'ack' && message.id === 'call-blind')).ok, true);
+    assert.equal(lookups, 1, 'the broadcast shares the action’s background check');
+    local.fake.users.get('1001')!.member = false;
+  } finally {
+    release.resolve();
+  }
+  assert.deepEqual(await socket.closed, { code: 4003, reason: 'not-member' });
+  assert.equal((await request(local, 'GET', '/api/session', master)).statusCode, 401);
+});

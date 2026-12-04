@@ -58,9 +58,10 @@ export class Ledger {
     return row ? String(row.currency) : null;
   }
 
-  /** Whether the player holds any buy-in/rebuy issuance (a cash-out alone does not count). */
+  /** Whether the player has an effective issuance (voided receipts and cash-outs do not count). */
   hasBuyIn(tableId: string, userId: string): boolean {
-    return Boolean(this.db.prepare("SELECT 1 FROM ledger_entries WHERE table_id = ? AND user_id = ? AND kind != 'cash-out' LIMIT 1")
+    return Boolean(this.db.prepare(`SELECT 1 FROM ledger_entries e
+      WHERE e.table_id = ? AND e.user_id = ? AND e.kind != 'cash-out' AND ${effectiveReceipt('e')} LIMIT 1`)
       .get(tableId, userId));
   }
 

@@ -99,6 +99,8 @@ test('two isolated fake-auth browser sessions create and join, and a restart res
   await host.page.getByRole('button', { name: 'Table master', exact: true }).click();
   const request = host.page.getByRole('list', { name: 'Pending entry requests' }).getByRole('listitem').first();
   await request.getByText(/ready to enter/).waitFor();
+  await request.getByLabel('Chips (chip units)').fill('1000');
+  await request.getByLabel('Recorded cash (USD minor units)').fill('0');
   await request.getByRole('checkbox', { name: 'I confirm this entry and chip issuance.' }).check();
   await request.getByRole('button', { name: 'Approve' }).click();
   await guest.page.waitForURL(/\/tables\/[\w-]{22}$/);
