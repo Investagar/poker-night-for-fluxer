@@ -163,6 +163,8 @@ test('corrections keep original receipts, repair unused chips, and never rewrite
   assert.equal(code(run('stale-correction-1', fix)), 'stale-correction');
   assert.equal(code(run('void-wrong-seat', correct(wrong.id, 0, 0, 'Wrong player selected'))), 'ok');
   assert.deepEqual(view().seats.slice(0, 3).map((seat) => seat?.stack), [1000, 800, 0]);
+  assert.equal(h.play.view(tableId, '1003', new Set()).you.boughtIn, false, 'a voided first grant does not count');
+  assert.equal(h.play.view(tableId, '1002', new Set()).you.boughtIn, true, 'the effective corrected grant still counts');
   const guestRows = (await history(guest)).entries;
   assert.equal(guestRows.length, 2, 'a guest sees only their original and revised receipt');
   assert.deepEqual(guestRows[0].correction, { entryId: original.id, reason: 'Amount and count transposed', voided: false });
@@ -210,4 +212,9 @@ test('corrections keep original receipts, repair unused chips, and never rewrite
   assert.equal((await history(guest)).entries.length, 4, 'a retried revision must not add a second correction');
   assert.equal((await history(guest)).totals[0].netMinor, 700);
   assert.equal((await history()).hands.length, 1);
+  assert.equal(code(run('reissue-after-void', { ...buy, userId: '1003', chips: 800 })), 'ok');
+  assert.equal((await history(other)).entries[0].kind, 'buy-in');
+  assert.equal(code(run('settle-reissue', { ...payout, userId: '1003', chips: 800 })), 'ok');
+  assert.equal(code(run('genuine-rebuy', { ...buy, userId: '1003' })), 'ok');
+  assert.equal((await history(other)).entries[0].kind, 'rebuy');
 });

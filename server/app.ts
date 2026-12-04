@@ -84,22 +84,22 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
     requestTimeout: 10_000,
   });
   const duringPlay = (session: Session, id: string) => () => play.canContinue(id, session.user.id);
-  const authorizeView = async (connection: Connection): Promise<boolean> => {
+  const membershipError = (error: unknown) => app.log.error({ err: error }, 'live membership refresh failed');
+  const authorizeView = (connection: Connection): true | Promise<boolean> => {
     const session = auth.sessionByHash(connection.sessionHash);
     if (!session) {
       connection.socket.close(4001, 'signed-out');
-      return false;
+      return Promise.resolve(false);
     }
-    try {
-      await auth.recheck(session, duringPlay(session, connection.tableId));
-      return true;
-    } catch (error) {
+    const allowDuringOutage = duringPlay(session, connection.tableId);
+    if (allowDuringOutage() && auth.useCachedPlayMember(session, membershipError)) return true;
+    return auth.recheck(session, allowDuringOutage).then(() => true, (error: unknown) => {
       if (!(error instanceof Problem)) throw error;
       if (error.code === 'signed-out') connection.socket.close(4001, 'signed-out');
       else if (error.code === 'fluxer-unavailable') connection.socket.close(1013, 'fluxer-unavailable');
       else if (error.code !== 'not-member') throw error;
       return false;
-    }
+    });
   };
   const hub = new Hub((tableId, userId, connected) => play.view(tableId, userId, connected), now,
     (connection) => auth.freshMember(connection.userId) ? true : authorizeView(connection));
@@ -198,8 +198,15 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
   });
 
   app.post('/auth/logout', async (request, reply) => {
-    const hash = auth.logout(request.headers.cookie);
-    if (hash) hub.close((connection) => connection.sessionHash === hash, 4001, 'signed-out');
+    const session = auth.session(request.headers.cookie);
+    if (session) {
+      const confirmed = isRecord(request.body) && request.body.confirm === true;
+      if (!confirmed && tables.hasLiveHand(session.user.id)) {
+        throw new Problem(409, 'confirm-sign-out', 'You have a hand in progress. Confirm to sign out.');
+      }
+      auth.logout(session.hash);
+      hub.close((connection) => connection.sessionHash === session.hash, 4001, 'signed-out');
+    }
     return reply.header('set-cookie', auth.cookieHeader(auth.cookie, '', 0)).code(204).send();
   });
 
@@ -296,7 +303,9 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
     const command = message.command;
     try {
       const allowDuringOutage = isRecord(command) && command.type === 'act' ? duringPlay(session, connection.tableId) : undefined;
-      await auth.recheck(session, allowDuringOutage);
+      if (!auth.freshMember(session.user.id) && !(allowDuringOutage?.() && auth.useCachedPlayMember(session, membershipError))) {
+        await auth.recheck(session, allowDuringOutage);
+      }
     } catch (error) {
       if (!(error instanceof Problem)) throw error;
       if (error.code === 'signed-out') connection.socket.close(4001, 'signed-out');

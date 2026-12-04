@@ -204,6 +204,22 @@ export class Auth {
     return verified && this.now() - verified.at < MEMBER_TTL_MS ? verified.member : undefined;
   }
 
+  /** Existing live sockets may use the bounded membership cache while a refresh is in flight. */
+  useCachedPlayMember(session: Session, onError: (error: unknown) => void): boolean {
+    const userId = session.user.id;
+    const check = this.checked.get(userId);
+    if (!check?.verified) return false;
+    const now = this.now();
+    const age = now - check.verified.at;
+    if (age >= MEMBER_GRACE_MS) return false;
+    if (age >= MEMBER_TTL_MS && (!check.failure || check.failure.until <= now) && !this.pending.has(userId)) {
+      void this.recheck(session).catch((error: unknown) => {
+        if (!(error instanceof Problem)) onError(error);
+      });
+    }
+    return true;
+  }
+
   async recheck(session: Session, allowDuringOutage?: () => boolean): Promise<Member> {
     const userId = session.user.id;
     const fresh = this.freshMember(userId);
@@ -229,9 +245,7 @@ export class Auth {
 
   onRevoked: (userId: string) => void = () => {};
 
-  logout(cookieHeader: string | undefined): string | null {
-    const session = this.session(cookieHeader);
-    if (session) this.db.prepare('DELETE FROM sessions WHERE id_hash = ?').run(session.hash);
-    return session?.hash ?? null;
+  logout(hash: string): void {
+    this.db.prepare('DELETE FROM sessions WHERE id_hash = ?').run(hash);
   }
 }

@@ -308,7 +308,8 @@ input, select {
 .seat-info { min-width: 0; }
 .seat-name, .seat-stack { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .seat-name { color: var(--muted); }
-.seat-stack { margin-top: 2px; color: var(--text); font-variant-numeric: tabular-nums; }
+.seat-balance { display: flex; align-items: center; gap: 4px; margin-top: 2px; }
+.seat-stack { color: var(--text); font-variant-numeric: tabular-nums; }
 .seat-meta { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 5px; padding-block-start: 4px; color: var(--muted); font-size: 0.68rem; }
 .seat-badges { position: absolute; top: -9px; inset-inline-end: 2px; display: flex; gap: 3px; }
 .seat-badges abbr { padding: 1px 4px; border: 1px solid #718681; border-radius: 5px; background: #dcebe4; color: #172721; font-size: 0.59rem; font-weight: 800; text-decoration: none; }
@@ -340,12 +341,34 @@ input, select {
   background: currentColor;
   vertical-align: -0.05em;
 }
-.chip-dot.white { color: #f5f7fa; }
-.chip-dot.red { color: #b12643; }
-.chip-dot.blue { color: #2f6fb0; }
-.chip-dot.green { color: #2e7d4f; }
-.chip-dot.black { color: #10151c; }
 .chip-label { display: flex; align-items: center; gap: 6px; text-transform: capitalize; }
+
+/* Chip piles on seats, bets and the pot */
+.chip-pile {
+  --disc: 13px;
+  display: inline-flex;
+  align-items: flex-end;
+  vertical-align: -2px;
+}
+.chip-disc {
+  width: var(--disc);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 2px dashed #0c1116b3;
+  background: currentColor;
+  box-shadow: 0 0 0 1px #0c1116;
+}
+.chip-dot.white, .chip-disc.white { color: #f5f7fa; }
+.chip-dot.red, .chip-disc.red { color: #b12643; }
+.chip-dot.blue, .chip-disc.blue { color: #2f6fb0; }
+.chip-dot.green, .chip-disc.green { color: #2e7d4f; }
+.chip-dot.black, .chip-disc.black { color: #10151c; border-color: #6a7484; }
+.chip-disc.stacked { box-shadow: 0 1px #0c1116, 0 3px currentColor, 0 4px #0c1116; translate: 0 -2px; }
+.chip-disc + .chip-disc { margin-left: calc(var(--disc) * -0.3); }
+.board-pot .chip-pile { --disc: 11px; margin-left: 2px; }
+.seat .chip-pile { --disc: 10px; }
+.seat-balance .chip-pile { flex: none; }
+.seat-bet { display: inline-flex; align-items: center; gap: 4px; }
 .chip-values { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 0; list-style: none; margin: 0 0 10px; }
 .chip-values li { display: flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
 
@@ -427,6 +450,8 @@ input, select {
   .seat { width: clamp(59px, 17vw, 100px); padding: 4px 3px; text-align: center; font-size: 0.71rem; }
   .seat-player { justify-content: center; gap: 3px; }
   .seat .avatar { width: 20px; font-size: 0.68rem; }
+  .seat-balance { gap: 3px; justify-content: center; }
+  .seat-balance .chip-pile { --disc: 8px; }
   .seat-meta { padding-top: 2px; font-size: 0.6rem; }
   .seat-badges abbr { font-size: 0.55rem; padding-inline: 3px; }
   .seat[data-position="0"] { --y: 91%; }
@@ -489,7 +514,8 @@ input, select {
 
 /* Chip values legend on the table screen */
 .chip-legend { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--line); }
-.chip-legend summary { min-height: 44px; display: flex; align-items: center; color: var(--muted); cursor: pointer; }
+.chip-legend h2 { font-size: 0.8rem; margin: 0 0 4px; letter-spacing: 0.02em; }
+.chip-legend .chip-values { margin: 0; }
 
 /* Guest waiting for the table master's issuance */
 .waiting-buyin { color: var(--muted); font-size: 0.85rem; }

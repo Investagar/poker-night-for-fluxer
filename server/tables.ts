@@ -75,10 +75,11 @@ export class Tables {
 
   entryStatus(userId: string, tableId: string): EntryStatus {
     if (this.seatOf(tableId, userId) !== null) return { status: 'seated' };
-    const row = this.db.prepare(`SELECT r.id, r.declined, json_array_length(r.remaining) AS remaining
+    const row = this.db.prepare(`SELECT r.id, r.declined, t.closed_at, json_array_length(r.remaining) AS remaining
       FROM table_entry_requests r JOIN tables t ON t.id = r.table_id
-      WHERE r.table_id = ? AND r.user_id = ? AND t.closed_at IS NULL`).get(tableId, userId);
+      WHERE r.table_id = ? AND r.user_id = ?`).get(tableId, userId);
     if (!row) return { status: 'none' };
+    if (row.closed_at !== null) return { status: 'closed' };
     if (row.declined) return { status: 'declined' };
     return { status: 'waiting', requestId: Number(row.id), remaining: Number(row.remaining) };
   }
@@ -115,7 +116,8 @@ export class Tables {
 
   entryRequests(tableId: string): EntryRequest[] {
     return this.db.prepare(`SELECT r.id, u.id AS user_id, u.name, u.avatar, json_array_length(r.remaining) AS remaining
-      FROM table_entry_requests r JOIN users u ON u.id = r.user_id WHERE r.table_id = ? AND r.declined = 0
+      FROM table_entry_requests r JOIN users u ON u.id = r.user_id JOIN tables t ON t.id = r.table_id
+      WHERE r.table_id = ? AND r.declined = 0 AND t.closed_at IS NULL
       ORDER BY r.id`).all(tableId).map((row) => ({
       id: Number(row.id),
       user: { id: String(row.user_id), name: String(row.name), avatar: typeof row.avatar === 'string' ? row.avatar : null },
@@ -166,6 +168,14 @@ export class Tables {
   seatOf(tableId: string, userId: string): number | null {
     const seat = this.db.prepare('SELECT seat FROM seats WHERE table_id = ? AND user_id = ?').get(tableId, userId)?.seat;
     return typeof seat === 'number' ? seat : null;
+  }
+
+  hasLiveHand(userId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM seats s JOIN tables t ON t.id = s.table_id
+      WHERE s.user_id = ? AND t.closed_at IS NULL
+      AND EXISTS (SELECT 1 FROM json_each(t.game, '$.hand.players') p
+        WHERE json_extract(p.value, '$.seat') = s.seat AND json_extract(p.value, '$.folded') = 0)
+      LIMIT 1`).get(userId));
   }
 
   /** Private tables are indistinguishable from missing ones to anyone without a seat. */

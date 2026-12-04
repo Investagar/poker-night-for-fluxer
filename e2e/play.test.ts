@@ -159,6 +159,8 @@ test('keyboard-only mobile play: private cards, reconnect facing a raise, restar
   await activate(guest.page, call(guest.page));
   await activate(third, button(third, 'Fold'));
   await yourHand(third).waitFor({ state: 'hidden' });
+  await activate(third, button(third, 'Sign out'));
+  await third.getByRole('heading', { name: 'Sign in to play' }).waitFor();
   for (const boardSize of [3, 4, 5]) {
     for (const [page, frames] of [[host, hostFrames], [guest.page, guestFrames]] as const) {
       await page.getByRole('list', { name: 'Board', exact: true }).getByRole('listitem').nth(boardSize - 1).waitFor();

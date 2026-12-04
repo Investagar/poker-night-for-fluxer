@@ -195,12 +195,16 @@ export async function activate(page: Page, control: Locator): Promise<void> {
  * Guest clicks Buy in on the join page; the host approves through the Table master entry list, and the guest
  * reaches the table seat. Covers the signed-in join page through the host approval flow.
  */
-export async function buyInAndWaitForSeat(guest: Page, host: Page, seatIndex = 2): Promise<void> {
+export async function buyInAndWaitForSeat(guest: Page, host: Page, seatIndex = 2, amountMinor = 0): Promise<void> {
   await activate(guest, guest.getByRole('button', { name: 'Buy in', exact: true }));
   await guest.getByText(/Buy-in request sent/).waitFor();
   await activate(host, host.getByRole('button', { name: 'Table master', exact: true }));
   const request = host.getByRole('list', { name: 'Pending entry requests' }).getByRole('listitem').first();
   await request.getByText(/awaiting rotation|ready to enter/).waitFor();
+  for (const [label, amount] of [['Chips (chip units)', '1000'], ['Recorded cash (USD minor units)', String(amountMinor)]]) {
+    await focusWithKeyboard(host, request.getByLabel(label, { exact: true }));
+    await host.keyboard.type(amount);
+  }
   await focusWithKeyboard(host, request.getByRole('checkbox', { name: 'I confirm this entry and chip issuance.' }));
   await host.keyboard.press('Space');
   await activate(host, request.getByRole('button', { name: 'Approve' }));

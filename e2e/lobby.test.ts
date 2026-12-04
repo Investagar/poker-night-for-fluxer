@@ -194,6 +194,8 @@ test('a pending entry survives guest reload, a dropped poll, and invite replacem
   const request = requests.filter({ hasText: 'Player 2 · ready to enter' });
   await request.waitFor();
   assert.equal(await requests.count(), 1, 'refreshing never duplicates the request');
+  await request.getByLabel('Chips (chip units)').fill('1000');
+  await request.getByLabel('Recorded cash (USD minor units)').fill('0');
   await request.getByRole('checkbox', { name: 'I confirm this entry and chip issuance.' }).check();
   await request.getByRole('button', { name: 'Approve' }).click();
   await request.waitFor({ state: 'hidden' });

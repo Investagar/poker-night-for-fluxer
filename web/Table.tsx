@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type ReactNode, type RefObject } from 'react';
-import type { CardName, SeatView, Snapshot } from '../server/protocol.ts';
+import { CHIP_COLORS, DEFAULT_CHIP_DENOMINATIONS } from '../server/protocol.ts';
+import type { CardName, ChipColor, ChipDenominations, SeatView, Snapshot } from '../server/protocol.ts';
 import { describeCard, describeVisibleHand, SUIT_CHAR } from './cards.ts';
 
 export function Avatar({ name, src }: { name: string; src: string | null }) {
@@ -29,6 +30,25 @@ function turnSecondsLeft(deadline: number, now: number): number {
   return Math.max(0, Math.ceil((deadline - now) / 1000));
 }
 
+type ChipValue = { color: ChipColor; value: number };
+
+/** Visual stacks are bounded by the number of colors, not by the number of chips. */
+function ChipPile({ amount, values }: { amount: number; values: ChipValue[] }) {
+  const discs: ReactNode[] = [];
+  const counts: string[] = [];
+  let rest = amount;
+  for (const { color, value } of values) {
+    const count = Math.floor(rest / value);
+    if (!count) continue;
+    rest -= count * value;
+    counts.push(`${count.toLocaleString()} ${color}`);
+    discs.push(<span key={color} aria-hidden="true" className={`chip-disc ${color}${count > 1 ? ' stacked' : ''}`} />);
+    if (!rest) break;
+  }
+  const description = `${amount.toLocaleString()} ${amount === 1 ? 'chip' : 'chips'}: ${counts.join(', ')}`;
+  return <span className="chip-pile" role="img" aria-label={description} title={description}>{discs}</span>;
+}
+
 /** Countdown to the server-clock turn deadline. */
 function TurnTimer({ deadline, clockOffset }: { deadline: number; clockOffset: RefObject<number> }) {
   const [now, setNow] = useState(() => Date.now() + clockOffset.current);
@@ -40,13 +60,14 @@ function TurnTimer({ deadline, clockOffset }: { deadline: number; clockOffset: R
   return <span className="turn-timer" role="timer" aria-label={`${seconds} seconds to act`}>{seconds}s</span>;
 }
 
-function Seat({ seat, number, position, hostId, dealer, hand }: {
+function Seat({ seat, number, position, hostId, dealer, hand, values }: {
   seat: SeatView | null;
   number: number;
   position: number;
   hostId: string;
   dealer: number | null;
   hand: Snapshot['hand'];
+  values: ChipValue[];
 }) {
   if (!seat) {
     return <li className="seat empty" data-position={position}>
@@ -67,7 +88,10 @@ function Seat({ seat, number, position, hostId, dealer, hand }: {
         <Avatar name={seat.name} src={seat.avatar} />
         <div className="seat-info">
           <span className="seat-name" title={seat.name}>{seat.name}</span>
-          <strong className="seat-stack">{seat.stack.toLocaleString()}<span className="visually-hidden"> chips</span></strong>
+          <div className="seat-balance">
+            <strong className="seat-stack" title={String(seat.stack)}>{seat.stack.toLocaleString()}<span className="visually-hidden"> chips</span></strong>
+            {seat.stack > 0 && <ChipPile amount={seat.stack} values={values} />}
+          </div>
           {position === 0 && <span className="visually-hidden">You</span>}
         </div>
       </div>
@@ -77,7 +101,7 @@ function Seat({ seat, number, position, hostId, dealer, hand }: {
       </div>}
       {(state || bet > 0) && <div className="seat-meta">
         {state && <span>{state}</span>}
-        {bet > 0 && <span>Bet {bet.toLocaleString()}</span>}
+        {bet > 0 && <span className="seat-bet">Bet {bet.toLocaleString()} <ChipPile amount={bet} values={values} /></span>}
       </div>}
     </li>
   );
@@ -125,10 +149,10 @@ export function HandResult({ last }: { last: NonNullable<Snapshot['last']> }) {
       </table>
       <table className="net-table">
         <caption className="visually-hidden">Net chip change per seat for this hand</caption>
-        <thead><tr><th scope="col">Seat</th><th scope="col">Net</th></tr></thead>
+        <thead><tr><th scope="col">Player</th><th scope="col">Net</th></tr></thead>
         <tbody>
-          {last.net.map((n) => (
-            <tr key={n.seat}><th scope="row">{playerName(n.seat)}</th><td>{n.amount >= 0 ? `+${n.amount}` : n.amount}</td></tr>
+          {[...last.net].sort((a, b) => a.seat - b.seat).map((n) => (
+            <tr key={n.seat}><th scope="row">Seat {n.seat}: {playerName(n.seat)}</th><td>{n.amount >= 0 ? `+${n.amount}` : n.amount}</td></tr>
           ))}
         </tbody>
       </table>
@@ -166,6 +190,8 @@ export function TableView({ snapshot, status, clockOffset, tools, children }: {
   children: ReactNode;
 }) {
   const { seats, hand, game, you, last } = snapshot;
+  const denominations: ChipDenominations = { ...DEFAULT_CHIP_DENOMINATIONS, ...snapshot.settings.denominations };
+  const values = CHIP_COLORS.map((color) => ({ color, value: denominations[color] })).sort((a, b) => b.value - a.value);
   const count = seats.filter(Boolean).length;
   const positions = seatPositions(seats, you.seat, count);
   const acting = hand?.toAct == null ? null : seats[hand.toAct - 1];
@@ -201,7 +227,10 @@ export function TableView({ snapshot, status, clockOffset, tools, children }: {
             {hand ? (
               <>
                 <p className="board-street">{street} <span aria-hidden="true">·</span> Hand {hand.id}</p>
-                <p className="board-pot"><span>Pot</span> <strong>{hand.pot.toLocaleString()}</strong><span className="visually-hidden"> chips</span></p>
+                <p className="board-pot">
+                  <span>Pot</span> <strong>{hand.pot.toLocaleString()}</strong><span className="visually-hidden"> chips</span>
+                  {hand.pot > 0 && <ChipPile amount={hand.pot} values={values} />}
+                </p>
                 <ul className="board community" role="list" aria-label="Board">
                   {hand.board.map((card) => <Card key={card} card={card} />)}
                   {Array.from({ length: 5 - hand.board.length }, (_, i) => <li key={`slot-${i}`} className="card-slot" aria-hidden="true" />)}
@@ -218,7 +247,7 @@ export function TableView({ snapshot, status, clockOffset, tools, children }: {
           <ol className="seats" role="list" aria-label="Seats">
             {seats.map((seat, index) => (
               <Seat key={index} seat={seat} number={index + 1} position={positions[index]}
-                hostId={snapshot.hostId} dealer={hand?.dealer ?? game.dealer} hand={hand} />
+                hostId={snapshot.hostId} dealer={hand?.dealer ?? game.dealer} hand={hand} values={values} />
             ))}
           </ol>
         </div>

@@ -102,7 +102,7 @@ export interface EntryRequest {
 }
 
 export interface EntryStatus {
-  status: 'none' | 'waiting' | 'declined' | 'seated';
+  status: 'none' | 'waiting' | 'declined' | 'seated' | 'closed';
   remaining?: number;
   requestId?: number;
 }
