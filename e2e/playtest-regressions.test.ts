@@ -957,7 +957,10 @@ test('themes and hats sync live to players and spectators without replacing Flux
   await motion.check();
   assert.equal(await activeMotion(), 0, 'system reduced motion overrides the enabled setting');
   assert.ok(await guest.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await button(guest, 'No hat').click();
+  const noHat = button(guest, 'No hat');
+  await noHat.click();
+  // Other clients can render the broadcast before the guest receives its command acknowledgement.
+  await noHat.and(guest.locator('[aria-pressed="true"]:enabled')).waitFor();
   await hostRoom.locator('[data-seat=\"2\"] [data-hat=\"none\"]').waitFor();
   await spectatorRoom.locator('[data-seat="2"] [data-hat="none"]').waitFor();
   assert.equal(await portrait.getAttribute('src'), avatarSrc);
