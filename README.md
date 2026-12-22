@@ -1,24 +1,31 @@
 # Poker Night for Fluxer
 
-A standalone browser table for private Texas Hold’em games. Friends stay in Fluxer voice while they play in a normal browser tab; no Activity support is required.
+Poker Night is a self-hosted **Fluxer bot and browser-based Texas Hold’em game** for one Fluxer community. Start a private table from chat or the web lobby, then play with up to 10 seated players while staying in Fluxer voice. No Activity support is required.
 
-**Current scope:** Fluxer sign-in limited to one community, private tables with up to 10 durable seats, Texas Hold’em, and an external settlement ledger. The app never collects or moves money.
+The bot checks community membership. Chat commands are optional. The settlement ledger records payments made outside the app; Poker Night never collects or transfers money.
 
-**Hosting it?** Follow the [Fluxer owner and operator guide](docs/operator.md) for deployment, backups, and live acceptance.
+**Hosting a game for your community?** Start with the [operator guide](docs/operator.md) and [Fluxer configuration](#configure-fluxer). **Contributing?** See [Development and tests](#development-and-tests).
+
+## Start a game
+
+1. **Create a table.** If [chat commands](#chat-commands) are enabled, send `!pokernight` in your Fluxer community. The bot DMs you two links. Keep the **Table master** link private and open it with the account that requested the game. Alternatively, sign in on the web and select **Create a table**.
+2. **Set the blinds.** Choose **Chips** or **Money**, select **Next**, enter both blinds and select **Save blinds**. For a USD game with quarter-dollar blinds, enter `0.25` and `0.50`.
+3. **Invite players.** Share only the **Player invite** from the DM or use **Invite → Copy link** on a web-created table. Guests sign in and select **Buy in** to request a seat. They can spectate while waiting.
+4. **Fund seats and deal.** In **Table master → Players**, approve each guest with a starting stack. Use **Give chips** or **Fund seat** for your own stack. Record cash only if it actually changed hands. With at least two funded players, select **Start game**.
 
 ## How it works
 
 - One Node.js process (Fastify) serves the React UI, the Fluxer OAuth flow, a small JSON API, and the table WebSocket, all on one origin.
 - Sign-in uses Fluxer OAuth2 (authorization code with `identify`, single-use `state`, S256 PKCE). After sign-in the app discards the OAuth tokens. The app's bot checks community membership and reads display profiles over REST. Its optional Gateway connection handles text commands; play does not depend on that connection.
 - Data lives in one SQLite file (built-in `node:sqlite`, WAL mode) on a persistent volume. Sessions, tables, seats and invite hashes survive restarts.
-- The table creator starts as **Table master**. They share an invite, `/join/<tableId>#<token>`. The token stays in the URL fragment, so it never reaches server logs. The page sends it in an authenticated request body; the server stores only a hash.
-- An invite does not take a seat. The player signs in with Fluxer, sees their own profile, and presses **Buy in**; that files one idempotent request. To approve, the Table master reviews the profile and enters that player’s starting stack in the table’s chosen unit. Use **Record cash received** only for a payment that actually happened; if left blank, no cash is recorded as received. **Give chips** funds seated players with empty stacks, including the Table master. A rebuy requires an empty stack.
+- The table creator starts as **Table master**. Invite links use `/join/<tableId>#<token>`. The fragment is not part of the HTTP request URL. The page sends the token in an authenticated request body; the server stores only a hash. The browser that creates or replaces an invite saves the full link in local storage. On a shared device, treat that link as private. **Replace invite link** invalidates the previous link for new requests.
+- An invite does not take a seat. The Table master reviews each guest’s Fluxer profile and enters their starting stack in the table’s chosen unit. Leaving **Record cash received** blank records zero cash. A rebuy requires an empty stack.
 - **Buy in** opens a spectator view while the Table master reviews the request. The request lives on the table, not in a separate DM. The master can approve or decline while a hand is running. Approved players join the next deal and cannot see anyone’s hidden cards. Refreshing or replacing the invite does not cancel a pending request; declining it or closing the table ends spectator access.
 - Losing a browser connection does not remove a player’s seat or stack. If the master’s last tab disconnects and another seated player is online, the master has 15 seconds to reconnect before control passes to the earliest-joined connected player. The master can also transfer control to a connected player from the **Table master** panel.
 - The felt shows the master’s next setup action: fund their seat, invite players, approve pending buy-ins, or **Start game**. The server randomly picks the first dealer. The master can change **Turn time** at any time; a change made during a hand applies from the next turn without moving the current turn’s deadline. The master can pause or resume the turn clock. A server restart pauses an interrupted hand.
 - **History** opens beside the felt without disconnecting you. **Lobby** warns before you leave an active game or risk handing off Table master; use **Back to table** to return. Signing out during a hand also asks for confirmation. The active seat shows the countdown, and the betting slider uses the legal range. Cards slide out from the dealer and flip when revealed; on narrower windows or long cross-table paths, opponent cards deal in locally from their seat so they never pass over the board, your hand, or controls. **Table sounds** start on and can mute all audio. Reduced-motion mode shows cards immediately without animations. Opponent card backs scale with their seat size.
 - Seated players can use **Customize** to change the theme for everyone at the table or wear a hat above their Fluxer avatar. Both changes appear live for players and spectators and survive reconnects. In the same menu, **Ambient motion** controls background animation on this device and follows the device’s reduced-motion preference. **Menu clicks** starts on, is remembered in this browser, and can be switched off without muting gameplay sounds.
-- On a new table, the Table master chooses **Chips** or **Money**, then sets both blinds before funding or approving seats. Use whole numbers for chips. In Money mode, fractional blinds such as $0.25/$0.50 automatically use one-cent chips for USD. Each player can receive a different starting amount, but the table uses one unit.
+- **Chips** uses whole numbers. In **Money** mode, fractional USD blinds such as `$0.25/$0.50` automatically use one-cent chips. Each player can receive a different starting amount, but the table uses one unit.
 - The host can change the display for everyone between hands in **Settings → Table display** without changing stacks, wagers, or recorded cash. It also applies to hand details and History. A bet or raise confirmation names the exact bet or raise target. Chip prices and cash use the chosen currency’s precision (whole yen, cents for USD, three decimals for KWD). Upgrading an older table rounds a chip price that can’t be represented to the nearest supported amount, at least one minor unit; stacks and receipts are unchanged.
 - Seat cards keep a numeric stack; the pot amount stays visible above a physical chip pile in the center, and each player’s current street bet appears as a labeled chip stack on the felt in front of them instead of cluttering the seat. Bet stacks stay visible throughout the street, then visibly sweep into the pot when the street ends.
 - Confirm cash-outs between hands against the player’s current stack and enter the actual cash paid separately. In currency mode, enter cash in the currency’s normal units (e.g. `12.00` USD); in chips mode, enter minor units (`1200`). Poker Night never transfers funds or assumes that stack value equals cash paid. Currency locks after the first entry, and zero is valid for play money.
@@ -93,6 +100,12 @@ For local UI development, set `PUBLIC_ORIGIN=http://localhost:5173` and `ALLOW_I
 Automated tests never use `.env` or live Fluxer credentials. The fake service in `test/fake-fluxer.ts` covers discovery, OAuth, community membership and channel/message REST. Browser tests use `playwright-core` against the built app with isolated profiles; set `CHROMIUM_PATH` to an installed Chromium-compatible browser. The settlement scenario uses two mobile-width profiles and keyboard actions. `e2e/proxy.test.ts` needs `openssl` on `PATH`: it terminates TLS in front of the built app to check the secure session cookie, `no-store` headers, origin rejection and a WSS socket across the heartbeat interval. The unit/integration run includes an online SQLite backup restored into a separate app. The running app has no fake provider or demo login.
 
 The **Release checks** workflow runs the build, unit/integration tests, and Chromium suite on each push to `main` and on the exact pull request commit. It also runs the Linux container smoke and scans that same runtime image with Trivy. Any CRITICAL finding or detection of CVE-2026-111497 blocks release. On trusted pushes to `main` or a `v*` release tag, a separate job publishes that exact tested image to GHCR under a full commit SHA tag and records the immutable digest in the run summary; pull request runs are validation-only and never publish. No live Fluxer access is required.
+
+### Contributing
+
+Branch from `main` and open a pull request with a description of the change and the checks you ran. Include a regression test for bug fixes where practical. Both release checks must pass before merge.
+
+Use fake accounts and example values in tests and issue reports. Keep `.env` files, databases, backups, browser profiles, live invite links and private community details out of commits and public issues. Report security concerns [privately](SECURITY.md).
 
 ### Automated smoke checks
 
@@ -176,6 +189,7 @@ All JSON. State-changing requests need the session cookie (`__Host-pokerbot` ove
 | `POST /auth/logout` | Deletes the session and closes its sockets (`204`). If you have a hand in progress, returns `409 confirm-sign-out` unless the body is `{ "confirm": true }`. |
 | `GET /healthz` | Liveness: `{ "status": "ok" }` while the process serves, even before Fluxer discovery succeeds. |
 | `GET /readyz` | Readiness: `200 { "status": "ready" }` once Fluxer discovery and bot guild membership checks pass; `503 { "status": "not-ready" }` until then. |
+| `GET /api/branding` | Public instance name, logo URL and theme color for the sign-in page. Uses default branding when discovery is unavailable. |
 | `GET /api/session` | `{ user: { id, name, avatar } }`, or `401 signed-out` / `403 not-member` / `503 fluxer-unavailable`. A `tableId` query parameter scopes the [outage policy](docs/operator.md#when-fluxer-is-unavailable) to that table. |
 | `GET /api/tables` | `{ tables: [{ id, hostName, host, players }] }`: open tables where you have a seat. |
 | `POST /api/tables` | Creates a table, seating the host at seat 1. Returns `{ tableId, invite }`. |
@@ -211,7 +225,7 @@ Use the [live acceptance checklist](docs/operator.md#operator-acceptance-stage-4
 
 [Discord Poker Night](https://support-apps.discord.com/hc/en-us/articles/26502258215703-Poker-Night-FAQ) separates the felt, personal actions, and settings. [Poker Now](https://www.pokernow.com/blog/playing-poker-on-discord-tutorial-like-discord-poker-night) is a reference for private invite links and a centered board and pot; [PokerStars’ portrait layout](https://www.pokerstars.com/poker/learn/news/mobile-portrait-tables-now-available-on-pokerstars/) shows why cards and actions belong together at the bottom. Poker Night for Fluxer uses original assets, supports ten seats, and keeps a private settlement ledger.
 
-The Table master controls issuance, like the configurable stacks in [Poker Now private games](https://www.pokernow.com/), and the journal keeps per-player movements for review, like its [Session Ledger](https://www.pokernow.com/blog/session-ledger-buy-in-buy-out-summary). Cash totals never treat live chips as money. Seat chip piles use automatic colors and a one-unit base so stacks stay readable and odd pots payable; **Display** switches felt amounts between chips and currency, with cents and configurable blinds.
+The Table master controls issuance, like the configurable stacks in [Poker Now private games](https://www.pokernow.com/), and the journal keeps per-player movements for review, like its [Session Ledger](https://www.pokernow.com/blog/session-ledger-buy-in-buy-out-summary). Cash totals never treat live chips as money. Chip piles use automatic colors and a one-unit base so odd pots remain payable. **Settings → Table display** switches felt amounts between chips and currency.
 
 - **React** renders the lobby and table from server snapshots in the browser only (no SSR, Server Components, or Next.js). Seat labels and controls are HTML.
 - **External settlements only:** Confirm operator and participant consent, applicable laws and the Fluxer community’s rules before using real-money terms. The app records agreed amounts; it neither verifies that a payment occurred nor transfers funds.
