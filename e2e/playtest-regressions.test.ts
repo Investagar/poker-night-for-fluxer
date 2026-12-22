@@ -781,7 +781,7 @@ test('a forced all-in has one explicit action at mobile width', async (t) => {
 });
 
 test('the raise field fits four-digit amounts and clears the seat in short windows', async (t) => {
-  stack.fake.users.get('1006')!.global_name = 'Longer player name';
+  stack.fake.users.set('1006', { ...stack.fake.users.get('1006')!, global_name: 'Longer player name' });
   const host = await profile(t, '1006', { width: 320, height: 640 });
   const guest = await profile(t, '1007');
   const { invite } = await createTable(host);
@@ -1260,11 +1260,12 @@ test('a three-player game handles raises, checkdowns, side pots, rebuys, and ada
   await guest.goto(invite);
   await signIn(guest);
   watch(guest, 'guest');
-  await buyInAndWaitForSeat(guest, host, 2, 0, 300);
+  // Keep all stacks distinct after any split of the first two pots (30 and 210).
+  await buyInAndWaitForSeat(guest, host, 2, 0, 310);
   await third.goto(invite);
   await signIn(third);
   watch(third, 'third');
-  await buyInAndWaitForSeat(third, host, 3, 0, 120);
+  await buyInAndWaitForSeat(third, host, 3, 0, 110);
   const pages: Record<string, Page> = { '1001': host, '1002': guest, '1003': third };
   const read = async (page: Page = host) => (await page.request.get(`${stack.origin}/api${tablePath}`)).json() as Promise<Snapshot>;
   const waitUntil = async <T,>(read: () => Promise<T | null | undefined>, label: string, timeout = 15_000): Promise<T> => {
@@ -1316,7 +1317,7 @@ test('a three-player game handles raises, checkdowns, side pots, rebuys, and ada
 
   await button(host, 'Start game').click();
   await openingHand(host);
-  let total = 500 + 300 + 120;
+  let total = 500 + 310 + 110;
   const totals: number[] = [];
 
   // Hand 1: checkdown to a three-way showdown.
@@ -1382,6 +1383,9 @@ test('a three-player game handles raises, checkdowns, side pots, rebuys, and ada
   const end3 = await waitUntil(async () => { const s = await read(); return s.hand === null && s.last?.id === 3 ? s : null; }, 'hand 3 end', 20_000);
   assert.equal(end3.last!.showdown, true);
   assert.ok(end3.last!.pots.length > 1, 'unequal all-in stacks create a side pot');
+  const [short, middle] = end2.seats.flatMap((seat) => seat ? [seat.stack] : []).sort((a, b) => a - b);
+  assert.deepEqual(end3.last!.pots.map((pot) => pot.amount), [3 * short, 2 * (middle - short)],
+    'the largest stack gets its uncalled excess back');
   assert.equal(end3.seats.reduce((sum, seat) => sum + (seat?.stack ?? 0), 0), total);
   totals.push(total);
 
@@ -1429,6 +1433,12 @@ test('a three-player game handles raises, checkdowns, side pots, rebuys, and ada
   await guest.waitForFunction(() => innerWidth === 320);
   await guest.waitForTimeout(120);
   assert.deepEqual(await resultOverlap(), [], 'result stage clears seats at 320px');
+  const tray = guest.getByRole('list', { name: 'Shown hands' });
+  await tray.getByRole('listitem').first().waitFor();
+  if (await tray.locator('.showdown-hand.winner').count() === 1) {
+    assert.ok(await tray.evaluate((el) => el.scrollHeight <= el.clientHeight + 1),
+      'all three hands fit without scrolling for a single winner at 320px');
+  }
   await guest.screenshot({ path: join(artifacts, 'playthrough-result-mobile320.png') });
   await guest.setViewportSize(mobile);
 

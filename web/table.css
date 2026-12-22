@@ -1240,6 +1240,7 @@
 }
 
 @media (max-width: 360px) {
+  .table-screen .table-board.result-stage { gap: 4px; }
   .table-center:has(.bet-editor) { gap: 2px; }
   .table-center:has(.bet-editor) .table-board { gap: 3px; }
   .table-center:has(.bet-editor) .hand-dock { margin-block-start: 0; }
@@ -1299,6 +1300,20 @@
   .showdown-tray { gap: 4px 6px; max-height: 30dvh; }
   .showdown-hand { --card-width: 23px; gap: 2px; padding: 3px 4px 2px; }
   .showdown-hand.winner { --card-width: 26px; }
+  /* Keep three shown hands in two rows even when the names or hand ranks are long. */
+  .showdown-tray:has(> :nth-child(3):last-child) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    justify-items: center;
+  }
+  .showdown-tray:has(> :nth-child(3):last-child) .showdown-hand {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .showdown-tray:has(> :nth-child(3):last-child) .showdown-hand:first-child { grid-column: 1 / -1; }
+  .shown-owner { justify-content: safe center; }
+  .shown-owner:has(.shown-badge) { flex-wrap: wrap; row-gap: 1px; }
   .shown-owner, .showdown-hand .hand-rank { font-size: 0.6rem; }
   .shown-badge { padding: 1px 5px; font-size: 0.5rem; }
   .next-hand { min-width: 104px; padding: 2px 6px 4px; font-size: 0.66rem; }
