@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { PROTOCOL_VERSION, type Command, type CommandMessage, type ServerMessage, type Snapshot } from '../server/protocol.ts';
 import { api, ApiError, newCommandId } from './api.ts';
 
-export type Connection = 'connecting' | 'live' | 'reconnecting' | 'signed-out' | 'not-member' | 'not-found' | 'left';
+export type Connection = 'connecting' | 'live' | 'reconnecting' | 'signed-out' | 'not-member' | 'not-found' | 'left' | 'spectating-ended';
 
 const WATCHDOG_MS = 60_000;
 const ACK_TIMEOUT_MS = 15_000;
@@ -83,6 +83,7 @@ export function useTableSocket(tableId: string) {
         if (stopped) return;
         if (e instanceof ApiError && e.status === 401) return setConnection('signed-out');
         if (e instanceof ApiError && e.code === 'not-member') return setConnection('not-member');
+        if (e instanceof ApiError && e.code === 'spectating-ended') return setConnection('spectating-ended');
         if (e instanceof ApiError && e.status === 404) return setConnection('not-found');
         return schedule();
       }
@@ -148,6 +149,10 @@ export function useTableSocket(tableId: string) {
         if (event.code === 4004) {
           clearPending();
           return setConnection('left');
+        }
+        if (event.code === 4005) {
+          clearPending();
+          return setConnection('spectating-ended');
         }
         schedule();
       };

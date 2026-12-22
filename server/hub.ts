@@ -22,6 +22,7 @@ export class Hub {
   private timer: NodeJS.Timeout | undefined;
   private stopping = false;
   onError: (error: unknown) => void = () => {};
+  onPresence: (tableId: string, connected: Set<string>) => void = () => {};
 
   constructor(view: (tableId: string, userId: string, connected: Set<string>) => unknown, now: () => number,
     canView: (connection: Connection) => true | Promise<boolean>) {
@@ -70,14 +71,27 @@ export class Hub {
       if (this.stopping) return;
       connections.delete(connection);
       if (!connections.size) this.tables.delete(connection.tableId);
-      if (!this.connected(connection.tableId).has(connection.userId)) this.broadcast(connection.tableId);
+      const connected = this.connected(connection.tableId);
+      if (!connected.has(connection.userId)) {
+        this.onPresence(connection.tableId, connected);
+        this.broadcast(connection.tableId);
+      }
     });
-    if (wasConnected) this.snapshot(connection, this.connected(connection.tableId));
-    else this.broadcast(connection.tableId);
+    const connected = this.connected(connection.tableId);
+    if (wasConnected) this.snapshot(connection, connected);
+    else {
+      this.onPresence(connection.tableId, connected);
+      this.broadcast(connection.tableId);
+    }
   }
 
   connected(tableId: string): Set<string> {
-    return new Set([...(this.tables.get(tableId) ?? [])].map((connection) => connection.userId));
+    const connected = new Set<string>();
+    const now = this.now();
+    for (const connection of this.tables.get(tableId) ?? []) {
+      if (connection.socket.readyState === connection.socket.OPEN && connection.expiresAt > now) connected.add(connection.userId);
+    }
+    return connected;
   }
 
   private active(connection: Connection): boolean {

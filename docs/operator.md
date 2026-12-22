@@ -52,7 +52,9 @@ During live play, an already connected player’s moves and table updates use th
 
 ## Upgrade and rollback
 
-Record the deployed commit, image digest, and Compose project. Stop new play, take a verified standalone backup with the currently deployed image, then check out the reviewed new commit and deploy its verified digest (or build that revision locally). Keep the same project, configuration, and data volume. Reload open browser tabs. Protocol v3 databases migrate in place; the old application cannot read the migrated schema.
+Record the deployed commit, image digest, and Compose project. Stop new play and review pending buy-ins before upgrading: existing pending requests will grant spectator access without a dealer rotation. Decline unwanted requests and replace any invite that should no longer admit spectators.
+
+Take a verified standalone backup with the currently deployed image, then check out the reviewed new commit and deploy its verified digest (or build that revision locally). Keep the same project, configuration, and data volume. The database migrates in place on startup. Existing tables keep their stacks and recorded cash and do not repeat initial setup. Reload open browser tabs for protocol v10. The old application cannot read the migrated schema.
 
 For rollback, stop the new app. Keep its database and sidecars together and separate from the rollback copy. Restore the **pre-upgrade** backup under the previous release into its own database path or volume; never point the old image at the migrated file. Restoring a backup discards writes made after that backup.
 
@@ -108,8 +110,9 @@ Run this on the approved deployment. Fake Fluxer, local TLS, and a local databas
 - [ ] Check `/healthz` and `/readyz`, image scan, non-root `/data` write access, read-only root, and loopback-only binding behind the public HTTPS proxy.
 - [ ] Through the intended proxy, check secure session cookies, origin checks, WSS upgrades and idle heartbeat. Play with ten clients across desktop and mobile, reject an eleventh, and verify touch and keyboard play and that nobody receives another player's unrevealed cards.
 - [ ] Reconnect while facing a bet and verify the seat, stack, and legal actions return without accepting a stale action. Restart mid-hand and verify that only the master can resume it.
-- [ ] Confirm an invite alone does not take a seat. The guest presses **Buy in**; the master sees the requester's Fluxer profile and approves with the chosen chip and cash amounts. Start play and repeat with a late entrant: approval waits for the funded or in-hand players at request time to take the button or leave. Skipping an away player must not count as their turn.
-- [ ] Using play money, verify that only the creator can issue chips, confirm cash-outs, or correct receipts. Check the chip-value legend, a correction that preserves the original receipt, private player totals, settlement retry deduplication, and an optional aggregate post with no names or cards. Confirm that a provider failure does not stop gameplay.
+- [ ] Create a table, choose **Money**, and set $0.25/$0.50 blinds before approving a player. Verify the opening pot is $0.75 and leaving recorded cash blank creates no cash payment. Repeat setup with **Chips** and whole-number blinds.
+- [ ] Confirm an invite alone does not take a seat. The guest presses **Buy in** and can spectate without seeing private cards. Verify the request arrives in the Table master panel with no extra DM. Approve a guest mid-hand and confirm they are dealt in only on the next hand; a decline ends the spectator view.
+- [ ] Using play money, verify that only the master can issue chips, adjust stacks, cash out, or correct receipts. Pause a live hand and correct a stack without changing committed wagers. Try voluntary handoff, then close the new master’s last tab and check succession. Close with chips outstanding and confirm there is no fake payout. Check private player totals, retry deduplication, and aggregate posts without names or cards.
 - [ ] Take an online backup, verify the off-host copy and checksum, then restore into an independent private instance. Confirm sessions, stacks, paused hand, ledger totals, and deduplication before relying on backups.
 
 Report the tested commit, image scan result, and any failed checklist items in the release handoff. Do not include credentials, invite tokens, private settlement details, or database files.

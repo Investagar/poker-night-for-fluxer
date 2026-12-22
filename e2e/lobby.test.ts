@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
-import { activate, artifacts, buyInAndWaitForSeat, launch, player, signIn, Stack } from './support.ts';
+import { activate, artifacts, buyInAndWaitForSeat, chooseTableUnits, launch, player, signIn, Stack } from './support.ts';
 
 let stack: Stack;
 let browser: Browser;
@@ -44,6 +44,7 @@ test('host creates a table using only the keyboard', async () => {
   }
   await host.keyboard.press('Enter');
   await host.waitForURL(/\/tables\/[\w-]{22}$/);
+  await chooseTableUnits(host);
   const inviteButton = host.getByRole('button', { name: 'Invite', exact: true });
   const inviteDialog = host.getByRole('dialog', { name: 'Invite players' });
   await activate(host, inviteButton);
@@ -160,6 +161,7 @@ test('a pending entry survives guest reload, a dropped poll, and invite replacem
   await master.goto(stack.origin);
   await signIn(master);
   await master.getByRole('button', { name: 'Create a table' }).click();
+  await chooseTableUnits(master);
   const inviteButton = master.getByRole('button', { name: 'Invite', exact: true });
   const inviteDialog = master.getByRole('dialog', { name: 'Invite players' });
   await inviteButton.click();
@@ -174,19 +176,38 @@ test('a pending entry survives guest reload, a dropped poll, and invite replacem
   const joinUrl = guestPage.url();
   assert.equal(new URL(joinUrl).hash, '');
 
+  await activate(master, master.getByRole('button', { name: 'Table master', exact: true }));
+  const panel = master.getByRole('dialog', { name: 'Table master', exact: true });
+  await activate(master, panel.getByRole('button', { name: 'Invite link', exact: true }));
+  const field = panel.getByLabel('Invite link', { exact: true });
+  assert.equal(await field.inputValue(), original);
+  const otherTab = await masterContext.newPage();
+  await otherTab.goto(master.url());
+  await otherTab.getByRole('button', { name: 'Invite', exact: true }).click();
+  const otherLink = otherTab.getByLabel('Invite link', { exact: true });
+  assert.equal(await otherLink.inputValue(), original);
+  await panel.getByRole('button', { name: 'Replace invite link' }).click();
+  await panel.getByText('New invite link created').waitFor();
+  const replacement = await field.inputValue();
+  assert.notEqual(replacement, original);
+  await otherTab.waitForFunction((expected) => document.querySelector<HTMLInputElement>('#invite-link')?.value === expected, replacement);
+  await otherTab.close();
+  await master.keyboard.press('Escape');
   await inviteButton.click();
-  await inviteDialog.getByRole('button', { name: 'Replace invite link' }).click();
-  await inviteDialog.getByText('New invite link created').waitFor();
+  assert.equal(await inviteDialog.getByLabel('Invite link').inputValue(), replacement);
   await inviteDialog.getByRole('button', { name: 'Done' }).click();
 
   await guestPage.reload();
   await waiting.waitFor({ timeout: 4_000 });
   assert.equal(await guestPage.getByRole('button', { name: 'Buy in', exact: true }).count(), 0);
-  await guestPage.route('**/entry-request', (route) => route.abort(), { times: 1 });
-  const retrying = guestPage.getByText('Could not reach the table server. Retrying…');
-  await retrying.waitFor();
-  await retrying.waitFor({ state: 'hidden' });
+  let failed = false;
+  await guestPage.route((url) => url.pathname === `/api${new URL(joinUrl).pathname}`, (route) => {
+    failed = true;
+    return route.abort();
+  }, { times: 1 });
+  await guestPage.reload();
   await waiting.waitFor();
+  assert.equal(failed, true, 'the pending spectator view recovered from a failed connection preflight');
   await guestPage.close();
 
   await master.getByRole('button', { name: 'Table master', exact: true }).click();
@@ -195,7 +216,6 @@ test('a pending entry survives guest reload, a dropped poll, and invite replacem
   await request.waitFor();
   assert.equal(await requests.count(), 1, 'refreshing never duplicates the request');
   await request.getByLabel('Chips (chip units)').fill('1000');
-  await request.getByLabel('Recorded cash (USD minor units)').fill('0');
   await request.getByRole('checkbox', { name: 'I confirm this entry and chip issuance.' }).check();
   await request.getByRole('button', { name: 'Approve' }).click();
   await request.waitFor({ state: 'hidden' });

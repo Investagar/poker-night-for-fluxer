@@ -24,8 +24,6 @@ export class PokerBot {
   private readonly leaderboard: PokerLeaderboard;
   private readonly perUser = new RateLimiter(6, 5);
   private readonly global = new RateLimiter(30, 12, 1);
-  /** Fire-and-forget notifications still in flight, so a caller can wait for them deterministically. */
-  private readonly inflight = new Set<Promise<void>>();
   private gateway: FluxerGateway | undefined;
   private stopped = false;
 
@@ -103,32 +101,6 @@ export class PokerBot {
     }
     for (let index = 0; index < messages.length && !this.stopped; index += 1) {
       await this.fluxer.postMessage(channel, messages[index], `${id}-${index}`);
-    }
-  }
-
-  /** A player asked to enter a table; tell the Table master over DM, once per request. */
-  notifyEntry(hostId: string, tableId: string, requestId: number): void {
-    if (this.stopped) return;
-    // Fire-and-forget: a Fluxer outage must never fail the player's request.
-    const task = this.deliverEntryNotice(hostId, tableId, requestId);
-    this.inflight.add(task);
-    void task.finally(() => this.inflight.delete(task));
-  }
-
-  /** Resolves once the notifications already started have finished; tests and shutdown use it instead of sleeping. */
-  async settled(): Promise<void> {
-    while (this.inflight.size > 0) await Promise.all(this.inflight);
-  }
-
-  private async deliverEntryNotice(hostId: string, tableId: string, requestId: number): Promise<void> {
-    const nonce = `entry-${tableId}-${requestId}`;
-    try {
-      const { publicOrigin } = this.config;
-      await this.fluxer.postMessage(await this.fluxer.openDirectMessage(hostId),
-        `A player is waiting to enter table ${tableId}. Approve or decline in the Table master:\n`
-        + `${publicOrigin}/tables/${tableId}/manage`, nonce);
-    } catch (error) {
-      if (!this.stopped) this.warn(`Entry notification for table ${tableId} could not be delivered: ${String(error)}`);
     }
   }
 

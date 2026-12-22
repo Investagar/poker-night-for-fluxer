@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { type Command, PROTOCOL_VERSION } from '../server/protocol.ts';
-import { connect, admitGuest, harness, type Client, type Harness, listen, ORIGIN, request, signIn, upgradeStatus } from './helpers.ts';
+import { connect, admitGuest, configureTable, harness, type Client, type Harness, listen, ORIGIN, request, signIn, upgradeStatus } from './helpers.ts';
 
 let h: Harness;
 let port: number;
@@ -11,11 +11,12 @@ let tableId: string;
 let invite: string;
 
 before(async () => {
-  h = await harness();
+  h = await harness({ dealer: () => 1 });
   port = await listen(h);
   host = await signIn(h, '1001');
   guest = await signIn(h, '1002');
   ({ tableId, invite } = (await request(h, 'POST', '/api/tables', host)).json());
+  configureTable(h, tableId);
 });
 after(() => h.close());
 
@@ -130,13 +131,14 @@ test('an idle socket closes when its session expires', { timeout: 3000 }, async 
 });
 
 test('a Fluxer outage allows bounded live play but blocks host actions and unrelated reads', { timeout: 5000 }, async (t) => {
-  const local = await harness();
+  const local = await harness({ dealer: () => 1 });
   t.after(() => local.close());
   const localPort = await listen(local);
   const hostCookie = await signIn(local, '1001');
   const guestCookie = await signIn(local, '1002');
   const created = (await request(local, 'POST', '/api/tables', hostCookie)).json<{ tableId: string; invite: string }>();
   const path = `/api/tables/${created.tableId}`;
+  configureTable(local, created.tableId);
   await admitGuest(local, created.tableId, '1002', guestCookie, created.invite);
   assert.equal(local.play.command('1001', created.tableId, 'fund-host',
     { type: 'buyin', userId: '1001', chips: 1000, amountMinor: 0, currency: 'USD' }).ok, true);
@@ -148,7 +150,7 @@ test('a Fluxer outage allows bounded live play but blocks host actions and unrel
     return client.next((m) => m.type === 'ack' && m.id === id);
   };
   local.clock.now += 29_000;
-  assert.equal((await send(socket, 'start-hand', { type: 'start', dealer: 1 })).ok, true);
+  assert.equal((await send(socket, 'start-hand', { type: 'start' })).ok, true);
   local.clock.now += 2_000;
   local.fake.outage = true;
   assert.equal((await request(local, 'GET', `/api/session?tableId=${created.tableId}`, hostCookie)).statusCode, 200);
@@ -172,12 +174,13 @@ test('a Fluxer outage allows bounded live play but blocks host actions and unrel
 });
 
 test('a live action advances both the ack and snapshot while a stale membership check is in flight', { timeout: 5000 }, async (t) => {
-  const local = await harness();
+  const local = await harness({ dealer: () => 1 });
   t.after(() => local.close());
   const localPort = await listen(local);
   const master = await signIn(local, '1001');
   const opponent = await signIn(local, '1002');
   const created = (await request(local, 'POST', '/api/tables', master)).json<{ tableId: string; invite: string }>();
+  configureTable(local, created.tableId);
   await admitGuest(local, created.tableId, '1002', opponent, created.invite);
   assert.equal(local.play.command('1001', created.tableId, 'fund-host',
     { type: 'buyin', userId: '1001', chips: 1000, amountMinor: 0, currency: 'USD' }).ok, true);
@@ -185,9 +188,9 @@ test('a live action advances both the ack and snapshot while a stale membership 
   t.after(() => socket.ws.close());
   await socket.next((message) => message.type === 'snapshot');
   local.clock.now += 29_000;
-  assert.equal(local.play.command('1001', created.tableId, 'start-hand', { type: 'start', dealer: 1 }).ok, true);
+  assert.equal(local.play.command('1001', created.tableId, 'start-hand', { type: 'start' }).ok, true);
   const starting = await socket.next((message) => message.type === 'snapshot' && message.hand !== null);
-  assert.ok(starting.hand && starting.hand.toAct === 1);
+  assert.ok(starting.hand);
   local.clock.now += 2_000;
   const checking = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();

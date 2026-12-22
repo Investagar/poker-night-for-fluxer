@@ -49,6 +49,9 @@ interface HarnessOptions {
   clock?: { now: number };
   env?: Record<string, string>;
   deck?: () => Card[];
+  /** Test seam for a fixed first-button draw; the default draws uniformly with node:crypto. */
+  dealer?: (seats: number[]) => number;
+  hostGraceMs?: number;
 }
 
 export async function harness(options: HarnessOptions = {}): Promise<Harness> {
@@ -59,7 +62,7 @@ export async function harness(options: HarnessOptions = {}): Promise<Harness> {
   const clock = options.clock ?? { now: Date.now() };
   const config = loadConfig(env(fake.origin, dbPath, options.env));
   const db = openDatabase(dbPath);
-  const built = await buildApp({ config, db, now: () => clock.now, logger: false, deck: options.deck });
+  const built = await buildApp({ config, db, now: () => clock.now, logger: false, deck: options.deck, dealer: options.dealer, hostGraceMs: options.hostGraceMs });
   await built.fluxer.discover();
   const h: Harness = {
     ...built,
@@ -125,6 +128,13 @@ export function request(h: Harness, method: 'GET' | 'POST', url: string, cookie?
   });
 }
 
+export function configureTable(h: Harness, tableId: string, hostId = '1001'): void {
+  const ack = h.play.command(hostId, tableId, 'setup-table', {
+    type: 'settings', settings: { displayUnit: 'chips', smallBlind: 5, bigBlind: 10 },
+  });
+  if (!ack.ok) throw new Error(`Table setup failed: ${ack.error}`);
+}
+
 let admissions = 0;
 
 /** Failure of one admission step; `.code` carries the server's rejection code (or join HTTP code). */
@@ -151,8 +161,7 @@ export async function admitGuest(h: Harness, tableId: string, guestId: string, g
     throw new AdmitError(state.status === 'declined' ? 'declined' : 'join-failed', `join did not wait: ${joined.body}`);
   }
   const hostId = String(h.db.prepare('SELECT host_id FROM tables WHERE id = ?').get(tableId)?.host_id);
-  const hostCookie = await signIn(h, hostId);
-  const ack = await h.play.command(hostId, tableId, `admit-${(admissions += 1)}`,
+  const ack = h.play.command(hostId, tableId, `admit-${(admissions += 1)}`,
     { type: 'buyin', userId: guestId, amountMinor, currency, chips, requestId: state.requestId });
   if (!ack.ok) throw new AdmitError(ack.code, `approval failed: ${ack.code}: ${ack.error}`);
   return h.tables.seatOf(tableId, guestId)!;

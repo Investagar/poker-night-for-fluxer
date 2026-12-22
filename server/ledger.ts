@@ -2,9 +2,10 @@ import type { DatabaseSync } from 'node:sqlite';
 import { scalar } from './db.ts';
 import { Problem } from './errors.ts';
 import { cardName } from './game/cards.ts';
-import { type Game, RuleError } from './game/engine.ts';
+import { DEFAULT_SETTINGS, type Game, RuleError } from './game/engine.ts';
 import {
-  type HandHistory, type HistoryTable, MAX_MINOR, type LastHand, type LedgerEntry, type LedgerKind, type LedgerView,
+  type ChipAdjustment, type HandHistory, type HistoryTable, type LastHand, type LedgerEntry, type LedgerKind, type LedgerView,
+  type Settings,
 } from './protocol.ts';
 
 type HandResult = NonNullable<Game['last']>;
@@ -65,10 +66,19 @@ export class Ledger {
       .get(tableId, userId));
   }
 
-  /** Chip supply already in play: the total of every effective non-cash-out issuance, voids excluded. */
-  chipsInPlay(tableId: string): number {
-    return scalar(this.db, `SELECT coalesce(sum(chips), 0) FROM ledger_entries e
-      WHERE e.table_id = ? AND e.kind != 'cash-out' AND ${effectiveReceipt('e')}`, tableId);
+  pendingAdjustments(tableId: string): {userId: string; delta: number}[] {
+    return this.db.prepare(`SELECT user_id AS userId, delta FROM chip_adjustments
+      WHERE table_id = ? AND applied_at IS NULL`).all(tableId) as {userId: string; delta: number}[];
+  }
+
+  recordAdjustment(tableId: string, userId: string, actorId: string, commandId: string, delta: number, reason: string,
+    now: number, queued: boolean): void {
+    this.db.prepare(`INSERT INTO chip_adjustments (table_id, user_id, actor_id, command_id, delta, reason, created_at, applied_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(tableId, userId, actorId, commandId, delta, reason, now, queued ? null : now);
+  }
+
+  markAdjustmentsApplied(tableId: string, now: number): void {
+    this.db.prepare('UPDATE chip_adjustments SET applied_at = ? WHERE table_id = ? AND applied_at IS NULL').run(now, tableId);
   }
 
   record(tableId: string, entry: LedgerWrite): void {
@@ -106,6 +116,11 @@ export class Ledger {
       .run(tableId, last.id, JSON.stringify(result));
   }
 
+  recordReveal(tableId: string, last: HandResult): void {
+    this.db.prepare(`UPDATE hand_history SET result = json_set(result, '$.shown', json(?))
+      WHERE table_id = ? AND hand_id = ?`).run(JSON.stringify(publicHand(last).shown), tableId, last.id);
+  }
+
   tables(userId: string): HistoryTable[] {
     return this.db.prepare(`SELECT t.id, u.name AS hostName, t.closed_at IS NOT NULL AS closed
       FROM tables t JOIN users u ON u.id = t.host_id
@@ -114,11 +129,22 @@ export class Ledger {
       ORDER BY t.created_at DESC, t.id`).all(userId, userId).map((r) => ({ id: String(r.id), hostName: String(r.hostName), closed: r.closed === 1 }));
   }
 
-  view(tableId: string, userId: string, before: number, beforeHand: number, botPosts: boolean): LedgerView {
-    const table = this.db.prepare(`SELECT t.host_id, t.closed_at, u.name AS host_name FROM tables t JOIN users u ON t.host_id = u.id
+  private historyTable(tableId: string, userId: string) {
+    const table = this.db.prepare(`SELECT t.host_id, t.closed_at, t.settings, u.name AS host_name FROM tables t JOIN users u ON t.host_id = u.id
       WHERE t.id = ? AND (EXISTS (SELECT 1 FROM seats s WHERE s.table_id = t.id AND s.user_id = ?)
         OR EXISTS (SELECT 1 FROM ledger_entries e WHERE e.table_id = t.id AND e.user_id = ?))`).get(tableId, userId, userId);
     if (!table) throw new Problem(404, 'not-found', 'Table history was not found.');
+    const settings: Settings = table.settings ? JSON.parse(String(table.settings)) as Settings : { ...DEFAULT_SETTINGS };
+    return { table, settings };
+  }
+
+  historySettings(tableId: string, userId: string) {
+    const { table, settings: { displayUnit, currency, chipValueMinor } } = this.historyTable(tableId, userId);
+    return { host: table.host_id === userId, closed: table.closed_at !== null, settings: { displayUnit, currency, chipValueMinor } };
+  }
+
+  view(tableId: string, userId: string, before: number, beforeHand: number, beforeAdjustment: number, botPosts: boolean): LedgerView {
+    const { table, settings } = this.historyTable(tableId, userId);
     const host = table.host_id === userId;
     const permitted = host ? null : userId;
     const rows = this.db.prepare(`SELECT e.id, e.corrects_id AS correctsId, e.user_id AS userId, u.name AS name,
@@ -159,11 +185,22 @@ export class Ledger {
       .all(tableId, permitted, permitted) as unknown as Omit<LedgerView['totals'][number], 'netMinor'>[];
     const results = this.db.prepare('SELECT result FROM hand_history WHERE table_id = ? AND hand_id < ? ORDER BY hand_id DESC LIMIT ?')
       .all(tableId, beforeHand, PAGE + 1).map((r): HandHistory => JSON.parse(String(r.result)));
+    const adjustments = this.db.prepare(`SELECT c.id, u.name, a.name AS actorName, c.delta, c.reason,
+      c.created_at AS createdAt, c.applied_at AS appliedAt FROM chip_adjustments c
+      JOIN users u ON u.id = c.user_id JOIN users a ON a.id = c.actor_id
+      WHERE c.table_id = ? AND (? IS NULL OR c.user_id = ?) AND c.id < ? ORDER BY c.id DESC LIMIT ?`)
+      .all(tableId, permitted, permitted, beforeAdjustment, PAGE + 1) as unknown as ChipAdjustment[];
+    const outstanding = table.closed_at === null ? [] : this.db.prepare(`SELECT s.user_id AS userId, u.name, s.stack
+      FROM seats s JOIN users u ON u.id = s.user_id
+      WHERE s.table_id = ? AND s.stack > 0 AND (? IS NULL OR s.user_id = ?) ORDER BY s.seat`)
+      .all(tableId, permitted, permitted) as unknown as LedgerView['outstanding'];
     return {
-      tableId, host, hostName: String(table.host_name), closed: table.closed_at !== null, botPosts: host && botPosts,
+      tableId, host, hostName: String(table.host_name), closed: table.closed_at !== null, botPosts: host && botPosts, settings,
       entries, next: rows.length > PAGE ? rows[PAGE - 1].id : null,
       totals: sums.map((s) => ({ ...s, netMinor: s.outMinor - s.inMinor })),
       hands: results.slice(0, PAGE), nextHand: results.length > PAGE ? results[PAGE - 1].id : null,
+      adjustments: adjustments.slice(0, PAGE), nextAdjustment: adjustments.length > PAGE ? adjustments[PAGE - 1].id : null,
+      outstanding,
     };
   }
 

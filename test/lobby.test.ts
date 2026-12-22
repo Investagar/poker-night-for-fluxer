@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { scalar } from '../server/db.ts';
 import { PROTOCOL_VERSION } from '../server/protocol.ts';
-import { admitGuest, harness, type Harness, people, request, signIn } from './helpers.ts';
+import { admitGuest, configureTable, harness, type Harness, people, request, signIn } from './helpers.ts';
 
 let h: Harness;
 const cookies = new Map<string, string>();
@@ -17,7 +17,9 @@ const as = (id: string) => cookies.get(id)!;
 async function create(host: string) {
   const response = await request(h, 'POST', '/api/tables', as(host));
   assert.equal(response.statusCode, 200, response.body);
-  return response.json() as { tableId: string; invite: string };
+  const table = response.json<{ tableId: string; invite: string }>();
+  configureTable(h, table.tableId, host);
+  return table;
 }
 
 const join = (id: string, tableId: string, token: string) => request(h, 'POST', `/api/tables/${tableId}/join`, as(id), { token });
@@ -30,9 +32,10 @@ test('the creator hosts and takes seat 1; snapshots never contain invite tokens'
   const body = snapshot.json();
   assert.equal(body.v, PROTOCOL_VERSION);
   assert.equal(body.hostId, '1001');
+  assert.equal(body.room, 'after-hours');
   assert.equal(body.seats.length, 10);
-  assert.deepEqual(body.seats[0], { seat: 1, userId: '1001', name: 'Player 1', avatar: null, connected: false, stack: 0, away: false, hand: null });
-  assert.deepEqual(body.you, { seat: 1, cards: [], options: null, boughtIn: false });
+  assert.deepEqual(body.seats[0], { seat: 1, userId: '1001', name: 'Player 1', avatar: null, hat: 'none', connected: false, stack: 0, away: false, pendingAdjustment: null, hand: null });
+  assert.deepEqual(body.you, { seat: 1, cards: [], options: null, boughtIn: false, spectating: false, revealUntil: null });
   assert.ok(!snapshot.body.includes(invite));
   const stored = JSON.stringify(h.db.prepare('SELECT * FROM invites').all());
   assert.ok(!stored.includes(invite));
@@ -154,6 +157,7 @@ test('seats and sessions survive an app restart on the same database file', asyn
     const host = await signIn(restartable, '1001');
     const guest = await signIn(restartable, '1002');
     const { tableId, invite } = (await request(restartable, 'POST', '/api/tables', host)).json();
+    configureTable(restartable, tableId);
     await admitGuest(restartable, tableId, '1002', guest, invite);
     const restarted = await restartable.restart();
     try {

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { type Browser, type BrowserContext, chromium, type LaunchOptions, type Locator, type Page } from 'playwright-core';
+import type { Snapshot } from '../server/protocol.ts';
 import { FakeFluxer } from '../test/fake-fluxer.ts';
 import { env, people } from '../test/helpers.ts';
 
@@ -159,7 +160,22 @@ services:
 
 export async function launch(options: LaunchOptions = {}): Promise<Browser> {
   mkdirSync(artifacts, { recursive: true });
-  return chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, ...options });
+  // Reuse Chromium's Windows logon probe cache; each player still gets an isolated browser context.
+  const profile = process.env.POKER_E2E_PROFILE || join(artifacts, 'chromium-profile');
+  mkdirSync(profile, { recursive: true });
+  const { args = [], ...rest } = options;
+  const context = await chromium.launchPersistentContext(profile, {
+    executablePath: process.env.CHROMIUM_PATH || undefined,
+    headless: true,
+    args: ['--no-first-run', '--no-default-browser-check', ...args],
+    ...rest,
+  });
+  const browser = context.browser();
+  if (!browser) {
+    await context.close();
+    throw new Error('Chromium did not expose the persistent e2e browser.');
+  }
+  return browser;
 }
 
 /** A fresh, isolated browser profile signed in to the app as `userId` through the fake Fluxer consent flow. */
@@ -177,7 +193,7 @@ export async function signIn(page: Page): Promise<void> {
 
 /** Walks Tab until `control` itself holds focus; fails loudly when a control is not keyboard-reachable. */
 export async function focusWithKeyboard(page: Page, control: Locator): Promise<void> {
-  await control.and(page.locator(':enabled, a[href]')).waitFor();
+  await control.and(page.locator(':enabled, a[href], summary')).waitFor();
   for (let i = 0; i < 50; i += 1) {
     if (await control.evaluate((node) => node === document.activeElement)) return;
     await page.keyboard.press('Tab');
@@ -191,19 +207,41 @@ export async function activate(page: Page, control: Locator): Promise<void> {
   await page.keyboard.press('Enter');
 }
 
+/** Complete table setup without funding any seats. */
+export async function chooseTableUnits(host: Page, unit: 'Chips' | 'Money' = 'Chips', small = '5', big = '10'): Promise<void> {
+  const setup = host.getByRole('dialog', { name: 'Choose table units' });
+  const option = setup.getByRole('radio', { name: unit === 'Chips' ? /^Chips$/ : /^Money/ });
+  await focusWithKeyboard(host, setup.getByRole('radio', { name: 'Chips', exact: true }));
+  await host.keyboard.press(unit === 'Chips' ? 'Space' : 'ArrowRight');
+  await option.and(host.locator(':checked')).waitFor();
+  await activate(host, setup.getByRole('button', { name: 'Next', exact: true }));
+  const blinds = host.getByRole('dialog', { name: 'Set blinds' });
+  await keyboardField(host, /^Small blind /, small);
+  await keyboardField(host, /^Big blind /, big);
+  await activate(host, blinds.getByRole('button', { name: 'Save blinds' }));
+  const master = host.getByRole('dialog', { name: 'Table master', exact: true });
+  await master.getByRole('button', { name: 'Players', exact: true }).waitFor();
+  await host.keyboard.press('Escape');
+  await master.waitFor({ state: 'hidden' });
+}
+
 /**
  * Guest clicks Buy in on the join page; the host approves through the Table master entry list, and the guest
  * reaches the table seat. Covers the signed-in join page through the host approval flow.
  */
-export async function buyInAndWaitForSeat(guest: Page, host: Page, seatIndex = 2, amountMinor = 0): Promise<void> {
+export async function buyInAndWaitForSeat(guest: Page, host: Page, seatIndex = 2, amountMinor = 0, chips = 1000): Promise<void> {
   await activate(guest, guest.getByRole('button', { name: 'Buy in', exact: true }));
   await guest.getByText(/Buy-in request sent/).waitFor();
   await activate(host, host.getByRole('button', { name: 'Table master', exact: true }));
+  await activate(host, host.getByRole('button', { name: 'Players', exact: true }));
   const request = host.getByRole('list', { name: 'Pending entry requests' }).getByRole('listitem').first();
-  await request.getByText(/awaiting rotation|ready to enter/).waitFor();
-  for (const [label, amount] of [['Chips (chip units)', '1000'], ['Recorded cash (USD minor units)', String(amountMinor)]]) {
-    await focusWithKeyboard(host, request.getByLabel(label, { exact: true }));
-    await host.keyboard.type(amount);
+  await request.getByText(/ready to enter/).waitFor();
+  await focusWithKeyboard(host, request.getByLabel('Chips (chip units)', { exact: true }));
+  await host.keyboard.type(String(chips));
+  if (amountMinor !== 0) {
+    await activate(host, request.getByText('Record cash received (optional)', { exact: true }));
+    await focusWithKeyboard(host, request.getByLabel('Recorded cash (USD minor units)', { exact: true }));
+    await host.keyboard.type(String(amountMinor));
   }
   await focusWithKeyboard(host, request.getByRole('checkbox', { name: 'I confirm this entry and chip issuance.' }));
   await host.keyboard.press('Space');
@@ -214,6 +252,17 @@ export async function buyInAndWaitForSeat(guest: Page, host: Page, seatIndex = 2
   await guest.getByRole('list', { name: 'Seats' }).getByRole('listitem').nth(seatIndex - 1).getByText('You').waitFor();
 }
 
+/** Read who acts after the server has picked the first dealer and published the opening hand. */
+export async function openingHand(page: Page): Promise<NonNullable<Snapshot['hand']>> {
+  await page.getByText('Preflop · Hand 1', { exact: true }).waitFor();
+  const url = new URL(page.url());
+  const response = await page.request.get(`${url.origin}/api${url.pathname}`);
+  assert.ok(response.ok());
+  const { hand } = await response.json() as Snapshot;
+  assert.ok(hand);
+  return hand;
+}
+
 /** Focuses a confirmation checkbox from the keyboard and toggles it with Space, never by clicking. */
 export async function confirmCheckbox(page: Page, label: string): Promise<void> {
   await focusWithKeyboard(page, page.getByRole('checkbox', { name: label, exact: true }));
@@ -222,7 +271,7 @@ export async function confirmCheckbox(page: Page, label: string): Promise<void> 
 
 /** Focuses a labeled field with the keyboard, selects all, and types a value. */
 export async function keyboardField(page: Page, label: string | RegExp, value: string): Promise<void> {
-  await focusWithKeyboard(page, page.getByLabel(label, { exact: typeof label === 'string' }));
+  await focusWithKeyboard(page, page.getByLabel(label, { exact: typeof label === 'string' }).and(page.locator(':visible')));
   await page.keyboard.press('Control+a');
   await page.keyboard.type(value);
 }

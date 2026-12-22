@@ -9,9 +9,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
-import { chromium, type Browser } from 'playwright-core';
+import { type Browser } from 'playwright-core';
 import { FakeFluxer } from '../test/fake-fluxer.ts';
 import { env, people } from '../test/helpers.ts';
+import { launch } from './support.ts';
 
 /**
  * Stage 4's proxy contract with the fake Fluxer standing in for the real one. The app is told its public origin is
@@ -128,7 +129,7 @@ test('HTTPS termination keeps the secure cookie, no-store headers, origin checks
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
-  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
+  browser = await launch();
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
   const sockets: string[] = [];

@@ -1,30 +1,40 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomInt } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { transaction } from './db.ts';
 import { type Card, cardName } from './game/cards.ts';
 import {
-  act, buyIn, changeSettings, comeBack, type Context, dealHand, DEFAULT_SETTINGS, eligibleSeats, type Game, leave, maybeSchedule,
-  NEW_GAME, normalizeDenominations, options, pause, resume, RuleError, startGame, stopGame, type TableState, timeout,
-  validateSettings,
+  act, buyIn, changeSettings, comeBack, type Context, dealHand, dealNow, DEFAULT_SETTINGS, type Game, layerPots, leave,
+  maybeSchedule, NEW_GAME, options, pause, resume, RuleError, SHOWN_HOLD_MS, startGame, stopGame, type TableState, timeout,
 } from './game/engine.ts';
+import { describe, evaluate } from './game/evaluate.ts';
 import { shuffledDeck } from './game/shuffle.ts';
 import { isRecord } from './guards.ts';
 import type { Ledger } from './ledger.ts';
 import {
-  type Ack, type Action, type Command, DEFAULT_CHIP_DENOMINATIONS, type EntryRequest, MAX_CHIPS,
-  MAX_CORRECTION_REASON, MAX_MINOR, PROTOCOL_VERSION, type SeatView, type Settings, type Snapshot,
+  type Ack, type Action, AVATAR_HATS, type AvatarHat, type Command, MAX_CHIPS,
+  MAX_CORRECTION_REASON, MAX_MINOR, PROTOCOL_VERSION, type SeatView, type Settings, type Snapshot, TABLE_ROOMS, type TableRoom,
 } from './protocol.ts';
 import { SEATS, Tables } from './tables.ts';
 
 export const COMMAND_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const ACTIONS = new Set<string>(['fold', 'check', 'call', 'bet', 'raise', 'allin']);
+const HOST_COMMANDS: Partial<Record<Command['type'], true>> = {
+  settings: true, start: true, stop: true, continue: true, pause: true, resume: true, 'deal-now': true,
+  close: true, cashout: true, buyin: true, 'correct-ledger': true, 'decline-entry': true, 'adjust-stack': true, 'transfer-host': true,
+};
+
+function isAvatarHat(value: unknown): value is AvatarHat {
+  return AVATAR_HATS.some((hat) => hat === value);
+}
 
 interface TableRow {
   host_id: string;
   closed_at: number | null;
   version: number;
   settings: string | null;
+  display_configured: number;
   game: string | null;
+  room: TableRoom;
 }
 
 interface SeatRow {
@@ -37,6 +47,11 @@ interface SeatRow {
 
 function isAction(value: string): value is Action {
   return ACTIONS.has(value);
+}
+
+/** Production's first-button draw: a uniform random eligible seat. */
+function drawDealer(seats: number[]): number {
+  return seats[randomInt(seats.length)];
 }
 
 function isCount(value: unknown, min: number): value is number {
@@ -56,12 +71,17 @@ export function parseCommand(value: unknown): Command {
       if (!isCount(amount, 0)) throw bad;
       return { type, handId, turn, action, amount };
     }
-    case 'settings':
-      return { type, settings: validateSettings(value.settings) };
+    case 'settings': {
+      const settings = value.settings;
+      if (!isRecord(settings) || !Object.keys(settings).length || Object.entries(settings).some(([key, item]) =>
+        !Object.hasOwn(DEFAULT_SETTINGS, key) || typeof item !== typeof DEFAULT_SETTINGS[key as keyof Settings])) {
+        throw new RuleError('bad-settings', 'Supply at least one valid table setting.');
+      }
+      return { type, settings: settings as Partial<Settings> };
+    }
     case 'start':
-      if (value.dealer === undefined) return { type };
-      if (!isCount(value.dealer, 1)) throw bad;
-      return { type, dealer: value.dealer };
+      if (Object.keys(value).length !== 1) throw bad;
+      return { type };
     case 'buyin':
     case 'cashout': {
       const { amountMinor, chips, currency, userId } = value;
@@ -71,8 +91,7 @@ export function parseCommand(value: unknown): Command {
         if (typeof userId !== 'string' || !/^\d{1,20}$/.test(userId) || chips === 0) throw bad;
         const { requestId } = value;
         if (requestId !== undefined && !isCount(requestId, 1)) throw bad;
-        return requestId === undefined ? { type, userId, amountMinor, currency, chips }
-          : { type, userId, amountMinor, currency, chips, requestId };
+        return { type, userId, amountMinor, currency, chips, ...(requestId === undefined ? {} : { requestId }) };
       }
       if (typeof userId !== 'string' || !/^\d{1,20}$/.test(userId)) throw bad;
       return { type, userId, amountMinor, currency, chips };
@@ -89,6 +108,31 @@ export function parseCommand(value: unknown): Command {
       if (!isCount(value.requestId, 1)) throw bad;
       return { type, requestId: value.requestId };
     }
+    case 'adjust-stack': {
+      const { userId, expectedStack, stack, reason } = value;
+      if (typeof userId !== 'string' || !/^\d{1,20}$/.test(userId) || !isCount(expectedStack, 0)
+        || !isCount(stack, 0) || stack > SEATS * MAX_CHIPS || (reason !== undefined && typeof reason !== 'string')) throw bad;
+      const trimmed = reason?.trim() ?? '';
+      if (trimmed.length > MAX_CORRECTION_REASON) throw bad;
+      return { type, userId, expectedStack, stack, reason: trimmed };
+    }
+    case 'reveal':
+      if (!isCount(value.handId, 1) || typeof value.show !== 'boolean') throw bad;
+      return { type, handId: value.handId, show: value.show };
+    case 'transfer-host':
+      if (typeof value.userId !== 'string' || !/^\d{1,20}$/.test(value.userId)) throw bad;
+      return { type, userId: value.userId };
+    case 'set-hat':
+      if (!isAvatarHat(value.hat) || Object.keys(value).length !== 2) throw bad;
+      return { type, hat: value.hat };
+    case 'set-room': {
+      const room = TABLE_ROOMS.find((room) => room === value.room);
+      if (room === undefined || Object.keys(value).length !== 2) throw bad;
+      return { type, room };
+    }
+    case 'continue':
+    case 'deal-now':
+    case 'pause':
     case 'stop':
     case 'resume':
     case 'back':
@@ -112,25 +156,29 @@ export class Play {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private readonly deck: () => Card[];
+  /** Draws the table's first button from the funded seats; production uses node:crypto, tests may fix it. */
+  private readonly dealer: (seats: number[]) => number;
   private readonly ledger: Ledger;
   private readonly botPosts: boolean;
-  private readonly tables: Tables | null;
+  private readonly tables: Tables;
   private readonly timers = new Map<string, NodeJS.Timeout>();
   onChange: (tableId: string) => void = () => {};
   onError: (error: unknown) => void = () => {};
+  isConnected: (tableId: string, userId: string) => boolean = () => false;
 
-  constructor(db: DatabaseSync, now: () => number, ledger: Ledger, botPosts: boolean, deck: () => Card[] = shuffledDeck,
-    tables?: Tables) {
+  constructor(db: DatabaseSync, now: () => number, ledger: Ledger, botPosts: boolean, tables: Tables,
+    deck: () => Card[] = shuffledDeck, dealer: (seats: number[]) => number = drawDealer) {
     this.db = db;
     this.now = now;
     this.deck = deck;
+    this.dealer = dealer;
     this.ledger = ledger;
     this.botPosts = botPosts;
-    this.tables = tables ?? null;
+    this.tables = tables;
   }
 
   private context(): Context {
-    return { now: this.now(), deck: this.deck };
+    return { now: this.now(), deck: this.deck, dealer: this.dealer };
   }
 
   canContinue(tableId: string, userId: string): boolean {
@@ -143,7 +191,8 @@ export class Play {
 
   private load(tableId: string): { row: TableRow; state: TableState } {
     // Row shapes mirror the STRICT schema in db.ts.
-    const row = this.db.prepare('SELECT host_id, closed_at, version, settings, game FROM tables WHERE id = ?').get(tableId) as TableRow | undefined;
+    const row = this.db.prepare('SELECT host_id, closed_at, version, settings, display_configured, game, room FROM tables WHERE id = ?')
+      .get(tableId) as TableRow | undefined;
     if (!row) throw new RuleError('not-found', 'Table not found.');
     const seats = this.db.prepare('SELECT seat, user_id, stack, away, missed FROM seats WHERE table_id = ? ORDER BY seat')
       .all(tableId) as unknown as SeatRow[];
@@ -169,45 +218,148 @@ export class Play {
     return row.version;
   }
 
+  private checkChipSupply(tableId: string, state: TableState, delta: number): void {
+    const stacks = state.seats.reduce((sum, s) => sum + s.stack, 0);
+    const pot = state.game.hand?.players.reduce((sum, p) => sum + p.total, 0) ?? 0;
+    const reserved = this.ledger.pendingAdjustments(tableId).reduce((sum, p) => sum + p.delta, 0);
+    if (stacks + pot + reserved + delta > SEATS * MAX_CHIPS) {
+      throw new RuleError('chips-in-play', 'The table chip supply is exhausted.');
+    }
+  }
+
+  private recordFinishedHand(tableId: string, state: TableState, previousId: number | undefined, now: number): void {
+    const { last } = state.game;
+    if (!last || last.id === previousId) return;
+    this.ledger.recordHand(tableId, last);
+    const queued = this.ledger.pendingAdjustments(tableId);
+    if (queued.length === 0) return;
+    for (const adjustment of queued) {
+      // An all-in player cannot leave or be cashed out before the hand ends.
+      const player = state.seats.find((s) => s.userId === adjustment.userId)!;
+      player.stack += adjustment.delta;
+    }
+    this.ledger.markAdjustmentsApplied(tableId, now);
+    maybeSchedule(state, now);
+  }
+
   private apply(userId: string, tableId: string, id: string, command: Command): number {
     const { row, state } = this.load(tableId);
-    if (row.closed_at !== null) throw new RuleError('table-closed', 'This table has closed.');
+    if (row.closed_at !== null && command.type !== 'reveal') throw new RuleError('table-closed', 'This table has closed.');
     const seat = state.seats.find((s) => s.userId === userId)?.seat;
     if (seat === undefined) throw new RuleError('not-seated', 'You no longer have a seat at this table.');
     const host = row.host_id === userId;
     const ctx = this.context();
-    if (!host && ['settings', 'start', 'stop', 'resume', 'close', 'cashout', 'buyin', 'correct-ledger', 'decline-entry'].includes(command.type)) {
+    if (!host && HOST_COMMANDS[command.type]) {
       throw new RuleError('host-only', 'Only the host can do that.');
     }
-    const previous = state.game.last;
+    if (!row.display_configured && (command.type === 'buyin' || command.type === 'adjust-stack' || command.type === 'start')) {
+      throw new RuleError('setup-required', 'Choose table units and set both blinds before funding seats or starting play.');
+    }
+    const { game } = state;
+    const previousId = game.last?.id;
     switch (command.type) {
       case 'act':
         act(state, seat, command.handId, command.turn, command.action, command.amount, ctx);
         break;
-      case 'settings':
-        if (command.settings.currency !== state.settings.currency && this.ledger.currency(tableId) !== null) {
+      case 'settings': {
+        const currency = state.settings.currency;
+        changeSettings(state, command.settings);
+        if (state.settings.currency !== currency && this.ledger.currency(tableId) !== null) {
           throw new RuleError('currency-locked', 'Currency cannot change after the first ledger entry.');
         }
-        changeSettings(state, command.settings);
+        if (!row.display_configured) {
+          const { displayUnit, smallBlind, bigBlind } = command.settings;
+          if (displayUnit === undefined || smallBlind === undefined || bigBlind === undefined) {
+            throw new RuleError('setup-required', 'Choose table units and set both blinds together.');
+          }
+          this.db.prepare('UPDATE tables SET display_configured = 1 WHERE id = ?').run(tableId);
+        }
         break;
+      }
       case 'start':
-        startGame(state, command.dealer, ctx);
+        startGame(state, ctx);
         break;
       case 'stop':
         stopGame(state);
         break;
+      case 'continue':
+        if (!game.handNo) throw new RuleError('not-started', 'Start the game before enabling automatic dealing.');
+        game.running = true;
+        maybeSchedule(state, ctx.now);
+        break;
+      case 'deal-now':
+        dealNow(state, ctx);
+        break;
+      case 'pause':
+        if (!pause(state, ctx.now)) throw new RuleError('cannot-pause', 'There is no running hand or deal to pause.');
+        break;
       case 'resume':
         resume(state, ctx);
         break;
+      case 'transfer-host':
+        if (command.userId === userId || !state.seats.some((s) => s.userId === command.userId)
+          || !this.isConnected(tableId, command.userId)) {
+          throw new RuleError('host-target', 'Choose another seated player who is connected.');
+        }
+        return this.tables.transferHost(tableId, command.userId);
+      case 'set-hat':
+        this.db.prepare('UPDATE seats SET hat = ? WHERE table_id = ? AND user_id = ?').run(command.hat, tableId, userId);
+        this.db.prepare('UPDATE tables SET version = version + 1 WHERE id = ?').run(tableId);
+        return row.version + 1;
+      case 'set-room':
+        this.db.prepare('UPDATE tables SET room = ?, version = version + 1 WHERE id = ?').run(command.room, tableId);
+        return row.version + 1;
+      case 'reveal': {
+        const winner = game.privateWinner;
+        const last = game.last;
+        if (!winner || winner.userId !== userId || last?.id !== command.handId || ctx.now >= winner.until) {
+          throw new RuleError('reveal-unavailable', 'The option to show these cards is no longer available.');
+        }
+        if (command.show) {
+          last.shown.push({
+            seat: winner.seat, userId, cards: winner.cards,
+            label: describe(evaluate([...winner.cards, ...last.board])),
+          });
+          this.ledger.recordReveal(tableId, last);
+        }
+        delete game.privateWinner;
+        if (command.show) {
+          if (game.nextHandAt !== null) game.nextHandAt = ctx.now + SHOWN_HOLD_MS;
+          else if (game.paused) game.pausedMs = SHOWN_HOLD_MS;
+        }
+        break;
+      }
+      case 'adjust-stack': {
+        const target = state.seats.find((s) => s.userId === command.userId);
+        if (!target || target.stack !== command.expectedStack) {
+          throw new RuleError('stale-stack', 'The player or their stack changed. Review it before saving.');
+        }
+        if (game.hand && !game.paused) throw new RuleError('hand-in-progress', 'Pause the hand before editing chips.');
+        const player = game.hand?.players.find((p) => p.seat === target.seat);
+        const queued = player?.allIn === true;
+        const delta = command.stack - target.stack;
+        if (delta === 0) throw new RuleError('unchanged-stack', 'Enter a different chip balance.');
+        if (this.ledger.pendingAdjustments(tableId).some((edit) => edit.userId === target.userId)) {
+          throw new RuleError('adjustment-pending', 'This player already has a correction waiting for the hand to finish.');
+        }
+        if (player && !player.folded && !queued && command.stack === 0) {
+          throw new RuleError('active-stack', 'Keep at least one available chip for a player still betting, or edit the stack after the hand.');
+        }
+        this.checkChipSupply(tableId, state, delta);
+        this.ledger.recordAdjustment(tableId, target.userId, userId, id, delta, command.reason ?? '', ctx.now, queued);
+        if (!queued) {
+          target.stack = command.stack;
+          maybeSchedule(state, ctx.now);
+        }
+        break;
+      }
       case 'buyin': {
-        if (state.game.hand) throw new RuleError('hand-in-progress', 'Issue chips between hands.');
         let target = state.seats.find((s) => s.userId === command.userId);
         if (command.requestId !== undefined) {
           if (target) throw new RuleError('stale-buyin', 'That entry request has already been used.');
-          if (!this.tables) throw new RuleError('unknown-command', 'Entry requests are unavailable.');
           const taken = state.seats.map((s) => s.seat);
-          const seat = this.tables.approveEntry(tableId, command.userId, command.requestId, taken);
-          target = { seat, userId: command.userId, stack: 0, away: false, missed: 0 };
+          const free = this.tables.approveEntry(tableId, command.userId, command.requestId, taken);
+          target = { seat: free, userId: command.userId, stack: 0, away: false, missed: 0 };
           state.seats.push(target);
         }
         if (target?.stack) throw new RuleError('has-chips', 'Rebuys require an empty stack.');
@@ -219,9 +371,7 @@ export class Play {
           || !Number.isSafeInteger(command.amountMinor) || command.amountMinor > MAX_MINOR) {
           throw new RuleError('bad-chips', 'The issuance must be a whole number of chip units within the table limit.');
         }
-        if (this.ledger.chipsInPlay(tableId) + command.chips > SEATS * MAX_CHIPS) {
-          throw new RuleError('chips-in-play', 'The table chip supply is exhausted.');
-        }
+        this.checkChipSupply(tableId, state, command.chips);
         buyIn(state, target.seat, ctx, command.chips);
         this.ledger.record(tableId, {
           userId: target.userId, actorId: userId, commandId: id,
@@ -252,12 +402,9 @@ export class Play {
           throw new RuleError('stale-correction', 'Nothing changes; the receipt already records those terms.');
         }
         if (chipFix) {
-          if (!voided && this.ledger.chipsInPlay(tableId) - receipt.chips + chips > SEATS * MAX_CHIPS) {
-            throw new RuleError('chips-in-play', 'The table chip supply is exhausted.');
-          }
+          this.checkChipSupply(tableId, state, chips - receipt.chips);
           state.seats.find((s) => s.userId === receipt.userId)!.stack = chips;
-          if (eligibleSeats(state).length < 2) state.game.nextHandAt = null;
-          else maybeSchedule(state, ctx.now);
+          maybeSchedule(state, ctx.now);
         }
         this.ledger.record(tableId, {
           userId: receipt.userId, actorId: userId, commandId: id, amountMinor, currency: receipt.currency,
@@ -279,12 +426,10 @@ export class Play {
           handNo: null,
         });
         target.stack = 0;
-        if (eligibleSeats(state).length < 2) state.game.nextHandAt = null;
+        maybeSchedule(state, ctx.now);
         break;
       }
       case 'decline-entry': {
-        if (state.game.hand) throw new RuleError('hand-in-progress', 'Decide entry requests between hands.');
-        if (!this.tables) throw new RuleError('unknown-command', 'Entry requests are unavailable.');
         this.tables.declineEntry(tableId, command.requestId);
         break;
       }
@@ -294,12 +439,12 @@ export class Play {
       case 'leave':
         if (host) throw new RuleError('host-stays', 'The host keeps their seat; close the table instead.');
         leave(state, seat);
-        this.tables?.advanceEntryOrbit(tableId, state.seats.map((s) => s.userId), null, state.game.handNo);
         break;
       case 'close':
         if (state.game.hand) throw new RuleError('hand-in-progress', 'Close the table between hands.');
-        if (state.seats.some((s) => s.stack > 0)) throw new RuleError('unsettled-stacks', 'Record a cash-out for every remaining stack before closing.');
         stopGame(state);
+        game.paused = false;
+        delete game.pausedMs;
         this.db.prepare('UPDATE tables SET closed_at = ? WHERE id = ?').run(ctx.now, tableId);
         this.db.prepare('UPDATE invites SET revoked_at = ? WHERE table_id = ? AND revoked_at IS NULL').run(ctx.now, tableId);
         break;
@@ -308,10 +453,7 @@ export class Play {
         throw new RuleError('unknown-command', `Unknown command ${String(never)}.`);
       }
     }
-    if (state.game.last && state.game.last !== previous) {
-      this.ledger.recordHand(tableId, state.game.last);
-      this.advanceEntryOrbit(tableId, state);
-    }
+    this.recordFinishedHand(tableId, state, previousId, ctx.now);
     return this.save(tableId, state);
   }
 
@@ -334,8 +476,8 @@ export class Play {
         .get(tableId, userId, id);
       if (prior) {
         const reused = prior.payload_hash !== hash;
-        const audited = ['buyin', 'cashout', 'correct-ledger'].includes(command.type)
-          || ['buyin', 'cashout', 'correct-ledger'].includes(String(prior.command_type));
+        const audited = ['buyin', 'cashout', 'correct-ledger', 'adjust-stack'].includes(command.type)
+          || ['buyin', 'cashout', 'correct-ledger', 'adjust-stack'].includes(String(prior.command_type));
         if (audited) {
           this.db.prepare('INSERT INTO command_retries (table_id, user_id, command_id, received_hash, reused, attempted_at) VALUES (?, ?, ?, ?, ?, ?)')
             .run(tableId, userId, id, hash, reused ? 1 : 0, this.now());
@@ -369,35 +511,29 @@ export class Play {
     this.onChange(tableId);
   }
 
-  private advanceEntryOrbit(tableId: string, state: TableState): void {
-    if (!this.tables || !state.game.last) return;
-    const { dealer: dealerSeat, handNo } = state.game;
-    const dealer = state.game.last.net.find((s) => s.seat === dealerSeat)?.userId ?? null;
-    this.tables.advanceEntryOrbit(tableId, state.seats.map((s) => s.userId), dealer, handNo);
-  }
-
   /** Fires when a turn deadline or the next deal is due, on the server clock. */
   wake(tableId: string): void {
     clearTimeout(this.timers.get(tableId));
     this.timers.delete(tableId);
     try {
       const changed = transaction(this.db, () => {
-        const { row, state } = this.load(tableId);
-        if (row.closed_at !== null) return false;
+        const { state } = this.load(tableId);
         const ctx = this.context();
-        const hand = state.game.hand;
-        const previous = state.game.last;
+        const { game } = state;
+        const previousId = game.last?.id;
         let due = false;
-        if (hand) due = timeout(state, hand.id, hand.turn, ctx);
-        else if (state.game.nextHandAt !== null && state.game.nextHandAt <= ctx.now) {
+        if (game.privateWinner && game.privateWinner.until <= ctx.now) {
+          delete game.privateWinner;
+          due = true;
+        }
+        const hand = game.hand;
+        if (hand) due = timeout(state, hand.id, hand.turn, ctx) || due;
+        else if (game.nextHandAt !== null && game.nextHandAt <= ctx.now) {
           dealHand(state, ctx);
           due = true;
         }
         if (due) {
-          if (state.game.last && state.game.last !== previous) {
-            this.ledger.recordHand(tableId, state.game.last);
-            this.advanceEntryOrbit(tableId, state);
-          }
+          this.recordFinishedHand(tableId, state, previousId, ctx.now);
           this.save(tableId, state);
         }
         return due;
@@ -412,11 +548,11 @@ export class Play {
   private schedule(tableId: string): void {
     clearTimeout(this.timers.get(tableId));
     this.timers.delete(tableId);
-    const row = this.db.prepare('SELECT game FROM tables WHERE id = ? AND closed_at IS NULL').get(tableId);
+    const row = this.db.prepare('SELECT game FROM tables WHERE id = ?').get(tableId);
     if (typeof row?.game !== 'string') return;
     const game: Game = JSON.parse(row.game);
-    const at = game.hand ? game.hand.deadline : game.nextHandAt;
-    if (at === null) return;
+    const at = Math.min((game.hand ? game.hand.deadline : game.nextHandAt) ?? Infinity, game.privateWinner?.until ?? Infinity);
+    if (at === Infinity) return;
     const timer = setTimeout(() => this.wake(tableId), Math.max(0, at - this.now()));
     timer.unref();
     this.timers.set(tableId, timer);
@@ -424,11 +560,16 @@ export class Play {
 
   /** On startup: freeze interrupted hands for the host to resume, so downtime never times anyone out. */
   recover(): void {
-    const ids = this.db.prepare('SELECT id FROM tables WHERE closed_at IS NULL AND game IS NOT NULL').all().map((row) => String(row.id));
+    const ids = this.db.prepare(`SELECT id FROM tables WHERE game IS NOT NULL
+      AND (closed_at IS NULL OR json_type(game, '$.privateWinner') = 'object')`).all().map((row) => String(row.id));
     for (const id of ids) {
       transaction(this.db, () => {
         const { state } = this.load(id);
-        if (pause(state)) this.save(id, state);
+        if (state.game.hand && pause(state, this.now())) {
+          // The interrupted action gets a full clock; a host-paused action keeps its saved time.
+          delete state.game.pausedMs;
+          this.save(id, state);
+        }
       });
       this.schedule(id);
     }
@@ -442,41 +583,74 @@ export class Play {
   /** The table as one player may see it: their own hole cards only, never the deck or anyone else's cards. */
   view(tableId: string, userId: string, connected: Set<string>): Snapshot {
     const { row, state } = this.load(tableId);
-    const profiles = new Map(this.db.prepare('SELECT seats.seat, users.name, users.avatar FROM seats JOIN users ON users.id = seats.user_id WHERE seats.table_id = ?')
-      .all(tableId).map((p) => [p.seat, { name: String(p.name), avatar: typeof p.avatar === 'string' ? p.avatar : null }]));
+    const profiles = new Map(this.db.prepare(`SELECT seats.seat, seats.hat, users.name, users.avatar
+      FROM seats JOIN users ON users.id = seats.user_id WHERE seats.table_id = ?`)
+      .all(tableId).map((p) => [p.seat, {
+        name: String(p.name), avatar: typeof p.avatar === 'string' ? p.avatar : null,
+        hat: isAvatarHat(p.hat) ? p.hat : 'none' as const,
+      }]));
     const { game } = state;
     const hand = game.hand;
     const players = new Map(hand?.players.map((p) => [p.seat, p]));
+    const pending = hand ? this.ledger.pendingAdjustments(tableId) : [];
+    const requests = this.tables.entryRequests(tableId);
+    const now = this.now();
     const seats: (SeatView | null)[] = Array(SEATS).fill(null);
     for (const s of state.seats) {
       const p = players.get(s.seat);
+      const profile = profiles.get(s.seat);
       seats[s.seat - 1] = {
         seat: s.seat,
         userId: s.userId,
-        name: profiles.get(s.seat)?.name ?? 'Player',
-        avatar: profiles.get(s.seat)?.avatar ?? null,
+        name: profile?.name ?? 'Player',
+        avatar: profile?.avatar ?? null,
+        hat: profile?.hat ?? 'none',
         connected: connected.has(s.userId),
         stack: s.stack,
         away: s.away,
+        pendingAdjustment: pending.find((edit) => edit.userId === s.userId)?.delta ?? null,
         hand: p ? { bet: p.bet, total: p.total, folded: p.folded, allIn: p.allIn } : null,
       };
     }
     const mine = state.seats.find((s) => s.userId === userId)?.seat ?? 0;
     const last = game.last;
+    const winner = game.privateWinner;
+    const revealUntil = winner?.userId === userId && winner.until > now ? winner.until : null;
+    const pot = hand?.players.reduce((sum, p) => sum + p.total, 0) ?? 0;
+    let pots: { amount: number }[] = [];
+    if (hand && pot > 0) {
+      let largest = 0;
+      let matched = 0;
+      for (const player of hand.players) {
+        if (player.total > largest) [largest, matched] = [player.total, largest];
+        else matched = Math.max(matched, player.total);
+      }
+      const layers = hand.players.some((p) => p.allIn)
+        ? layerPots(hand.players.map((p) => ({ seat: p.seat, folded: p.folded, total: Math.min(p.total, matched) })))
+        : [];
+      pots = layers.length > 1 ? layers.map(({ amount }) => ({ amount })) : [{ amount: pot - largest + matched }];
+    }
     return {
       v: PROTOCOL_VERSION,
       type: 'snapshot',
       tableId,
       version: row.version,
-      serverNow: this.now(),
+      serverNow: now,
       hostId: row.host_id,
       closed: row.closed_at !== null,
+      room: row.room,
       currencyLocked: this.ledger.currency(tableId) !== null,
+      displayConfigured: row.display_configured === 1,
       botPosts: this.botPosts && userId === row.host_id,
-      entryRequests: userId === row.host_id && this.tables ? this.tables.entryRequests(tableId) : [],
-      settings: { ...state.settings, denominations: normalizeDenominations(state.settings.denominations ?? DEFAULT_CHIP_DENOMINATIONS) },
-      game: { running: game.running, paused: game.paused, handNo: game.handNo, dealer: game.dealer, nextHandAt: game.nextHandAt },
+      entryRequests: userId === row.host_id ? requests : [],
+      settings: state.settings,
+      game: {
+        running: game.running, paused: game.paused, handNo: game.handNo, dealer: game.dealer,
+        nextHandAt: game.nextHandAt, revealPending: winner !== undefined && winner.until > now,
+      },
       seats,
+      spectators: requests.map((entry) => entry.user),
+      actions: hand ? hand.actions ?? [] : game.actions ?? [],
       hand: hand && {
         id: hand.id,
         street: hand.street,
@@ -484,7 +658,7 @@ export class Play {
         dealer: hand.dealer,
         smallBlind: hand.smallBlind,
         bigBlind: hand.bigBlind,
-        pot: hand.players.reduce((sum, p) => sum + p.total, 0),
+        pot, pots,
         currentBet: hand.currentBet,
         toAct: hand.toAct,
         turn: hand.turn,
@@ -493,6 +667,7 @@ export class Play {
       you: {
         seat: mine, cards: players.get(mine)?.hole.map(cardName) ?? [],
         options: mine ? options(state, mine) : null, boughtIn: mine > 0 && this.ledger.hasBuyIn(tableId, userId),
+        spectating: mine === 0 && requests.some((entry) => entry.user.id === userId), revealUntil,
       },
       last: last && this.ledger.lastHand(tableId, last),
     };
