@@ -1182,7 +1182,8 @@
 .hud-account-name { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 0.78rem; }
 .hud-account .link-button { font-size: 0.78rem; }
 
-@media (max-width: 680px) {
+/* Keep the master's tools on one row so the raise editor clears the seat in short windows. */
+@media (max-width: 680px), (max-height: 520px) and (max-width: 52rem) {
   .table-screen .table-toolbar { padding: max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left)); }
   .table-screen .table-identity h2 { font-size: 0.95rem; }
   .table-screen .table-identity p { font-size: 0.68rem; }
@@ -1190,6 +1191,9 @@
   .table-screen .table-tools :is(.sound-toggle, .tool-button) { min-height: 38px; padding-inline: 7px; font-size: 0.78rem; }
   .hud-account { min-height: 38px; padding-inline: 4px 0; }
   .hud-account-name { display: none; }
+}
+
+@media (max-width: 680px) {
   .table-screen .table-dock { padding: 4px max(8px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
   .table-screen .appearance-panel {
     position: absolute;
@@ -1249,6 +1253,11 @@
 
 /* Clear the board and keep the existing betting editor in view in short windows. */
 @media (max-height: 520px) {
+  .table-screen .table-toolbar {
+    row-gap: 2px;
+    padding-block: max(3px, env(safe-area-inset-top)) 3px;
+  }
+  .table-screen .table-toolbar .customize-button { min-height: 38px; }
   .table-screen .hand-active .table-center { gap: 4px; }
   .table-screen .hand-active .table-board { gap: 3px; }
   .table-screen .hand-active .community { --card-width: clamp(24px, 8vw, 38px); }

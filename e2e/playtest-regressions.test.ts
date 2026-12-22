@@ -781,6 +781,7 @@ test('a forced all-in has one explicit action at mobile width', async (t) => {
 });
 
 test('the raise field fits four-digit amounts and clears the seat in short windows', async (t) => {
+  stack.fake.users.get('1006')!.global_name = 'Longer player name';
   const host = await profile(t, '1006', { width: 320, height: 640 });
   const guest = await profile(t, '1007');
   const { invite } = await createTable(host);
@@ -800,10 +801,11 @@ test('the raise field fits four-digit amounts and clears the seat in short windo
   await dealer.screenshot({ path: join(artifacts, 'bet-amount-mobile.png') });
   await button(dealer, 'Cancel').click();
 
-  for (const { width, height } of [{ width: 1200, height: 800 }, mobile, { width: 681, height: 480 }, { width: 680, height: 480 }]) {
-    await dealer.setViewportSize({ width, height });
-    await button(dealer, 'Raise').click();
-    const { blocked, wagerOverlap } = await dealer.locator('.bet-editor :is(input, button)').evaluateAll((controls) => {
+  const checkEditor = async (page: Page, width: number, height: number) => {
+    await page.setViewportSize({ width, height });
+    await button(page, 'Raise').click();
+    await page.getByRole('form', { name: 'Raise amount' }).waitFor();
+    const { blocked, wagerOverlap } = await page.locator('.bet-editor :is(input, button)').evaluateAll((controls) => {
       const seat = document.querySelector('.seat.you')!;
       const occupied = [seat, ...seat.querySelectorAll('abbr, .table-bet-label, .table-bet-chips .chip-disc')]
         .map((element) => element.getBoundingClientRect());
@@ -823,6 +825,9 @@ test('the raise field fits four-digit amounts and clears the seat in short windo
     });
     assert.deepEqual(blocked, [], `raise controls are clear of the seat and reachable at ${width}×${height}`);
     assert.equal(wagerOverlap, false, `the far wager clears the board labels at ${width}×${height}`);
+  };
+  for (const { width, height } of [{ width: 1200, height: 800 }, mobile, { width: 681, height: 480 }, { width: 680, height: 480 }]) {
+    await checkEditor(dealer, width, height);
     await dealer.screenshot({ path: join(artifacts, `raise-flush-${width}x${height}.png`) });
     await button(dealer, 'Cancel').click();
   }
@@ -830,6 +835,8 @@ test('the raise field fits four-digit amounts and clears the seat in short windo
   await button(dealer, 'Confirm raise to 20').click();
   const opponent = dealer === host ? guest : host;
   await opponent.getByRole('button', { name: 'Call 10', exact: true }).waitFor();
+  // Exercise the wider master toolbar regardless of who drew the first button.
+  await checkEditor(opponent, 681, 480);
 });
 
 test('a currency raise shows and submits the same exact amount on mobile', async (t) => {
