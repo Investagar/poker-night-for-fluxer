@@ -56,11 +56,14 @@ export class Notifications {
       if (inviteHash !== null && (table.closed_at !== null || !this.activeInvite(tableId, inviteHash))) {
         throw new Problem(409, 'invite-invalid', 'Only the current invite can be posted. Replace or copy the current link first.');
       }
+      // Require a live receipt, but keep trailing voids inside the committed summary cutoff.
       const ledgerThrough = request.type === 'settlement'
-        ? this.db.prepare('SELECT max(id) AS id FROM ledger_entries WHERE table_id = ?').get(tableId)?.id ?? null
+        ? this.db.prepare(`SELECT max(id) AS id FROM ledger_entries WHERE table_id = ?
+            AND EXISTS (SELECT 1 FROM ledger_entries e WHERE e.table_id = ? AND ${effectiveReceipt('e')})`)
+          .get(tableId, tableId)?.id ?? null
         : null;
       if (request.type === 'settlement' && ledgerThrough === null) {
-        throw new Problem(409, 'no-settlements', 'There are no ledger entries to summarize.');
+        throw new Problem(409, 'no-settlements', 'There are no settlements to summarize.');
       }
       const id = randomBytes(16).toString('hex');
       this.db.prepare(`INSERT INTO notifications (id, table_id, actor_id, command_id, kind, channel_id, invite_hash, ledger_through, created_at)

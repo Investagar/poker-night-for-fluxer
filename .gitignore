@@ -2,6 +2,13 @@ node_modules/
 dist/
 e2e/artifacts/
 /data/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.log
 .env
 .env.*
 !.env.example

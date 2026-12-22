@@ -4,10 +4,43 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { SCHEMA_VERSION } from '../server/db.ts';
 import type { LedgerView, Snapshot } from '../server/protocol.ts';
 import { admitGuest, harness, request, signIn } from './helpers.ts';
 
 const cli = (...args: string[]) => execFileSync(process.execPath, ['server/backup.ts', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+test('upgrading chip prices preserves representable valuations and never changes settlement amounts', async (t) => {
+  let h = await harness();
+  t.after(() => h.close());
+  const host = await signIn(h, '1001');
+  const samples = [
+    ['JPY', 200, 2], ['JPY', 25, 1], ['KWD', 25, 250], ['USD', 25, 25],
+  ] as const;
+  const tables = [];
+  for (const [currency, legacyPrice, expected] of samples) {
+    const { tableId } = h.tables.create('1001');
+    const settings = { ...h.play.view(tableId, '1001', new Set()).settings, currency, displayUnit: 'currency' };
+    assert.ok(h.play.command('1001', tableId, 'test-configure', { type: 'settings', settings: { ...settings,
+      chipValueMinor: expected } }).ok);
+    assert.ok(h.play.command('1001', tableId, 'test-issuance', {
+      type: 'buyin', userId: '1001', chips: 1000, currency, amountMinor: 1234,
+    }).ok);
+    assert.ok(h.play.command('1001', tableId, 'test-close', { type: 'close' }).ok);
+    h.db.prepare('UPDATE tables SET settings = ? WHERE id = ?').run(JSON.stringify({ ...settings, chipValueMinor: legacyPrice }), tableId);
+    tables.push({ tableId, expected });
+  }
+  h.db.exec(`ALTER TABLE tables DROP COLUMN display_configured; PRAGMA user_version = ${SCHEMA_VERSION - 2}`);
+  h = await h.restart();
+  for (const { tableId, expected } of tables) {
+    const snapshot = h.play.view(tableId, '1001', new Set());
+    assert.equal(snapshot.settings.chipValueMinor, expected);
+    assert.equal(snapshot.displayConfigured, true, 'existing tables keep their configured display');
+    assert.equal(snapshot.seats[0]?.stack, 1000);
+    const response = await request(h, 'GET', `/api/history/${tableId}`, host);
+    assert.equal(response.json<LedgerView>().entries[0].amountMinor, 1234);
+  }
+});
 
 test('an online SQLite backup restores real sessions, ledger deduplication, and a paused hand', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'pokerbot-restore-drill-'));
@@ -18,12 +51,12 @@ test('an online SQLite backup restores real sessions, ledger deduplication, and 
   let closeRestored: (() => Promise<void>) | null = null;
   t.after(async () => { if (closeRestored) await closeRestored(); });
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
-  const live = await harness();
+  const live = await harness({ dealer: () => 1 });
   t.after(() => live.close());
   const [host, guest] = await Promise.all(['1001', '1002'].map((id) => signIn(live, id)));
   const { tableId, invite } = (await request(live, 'POST', '/api/tables', host)).json();
   const path = `/api/tables/${tableId}`;
-  const terms = { smallBlind: 5, bigBlind: 10, startingChips: 1000, turnSeconds: 30, buyInMinor: 1550, currency: 'USD' };
+  const terms = { displayUnit: 'chips', smallBlind: 5, bigBlind: 10, startingChips: 1000, turnSeconds: 30, buyInMinor: 1550, currency: 'USD' };
   assert.ok(live.play.command('1001', tableId, 'drill-settings', { type: 'settings', settings: terms }).ok);
   // The approval seats the guest and issues the stack in one command.
   assert.ok(await admitGuest(live, tableId, '1002', guest, invite,
@@ -36,7 +69,7 @@ test('an online SQLite backup restores real sessions, ledger deduplication, and 
   const correction = { type: 'correct-ledger', entryId: guestEntry.id, amountMinor: 1650, chips: 1000, reason: 'Fix transposed amount' };
   const revised = live.play.command('1001', tableId, 'drill-buy-fix', correction);
   assert.ok(revised.ok);
-  assert.ok(live.play.command('1001', tableId, 'drill-start', { type: 'start', dealer: 1 }).ok);
+  assert.ok(live.play.command('1001', tableId, 'drill-start', { type: 'start' }).ok);
   const before = (await request(live, 'GET', path, host)).json<Snapshot>();
   assert.ok(before.hand && before.you.cards.length === 2);
   assert.ok(statSync(live.dbPath + '-wal').size > 0);

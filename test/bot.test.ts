@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CHANNEL_ID, GUILD_ID } from './fake-fluxer.ts';
-import { harness, ORIGIN, request, signIn } from './helpers.ts';
+import { configureTable, harness, ORIGIN, request, signIn } from './helpers.ts';
 import type { LedgerView } from '../server/protocol.ts';
 
 const settings = { FLUXER_BOT_COMMANDS: 'true', FLUXER_CHANNEL_ID: CHANNEL_ID };
@@ -37,20 +37,18 @@ test('!pokernight creates one owned room and sends management and invite links o
   assert.equal((await request(h, 'GET', path, guest)).statusCode, 404, 'the management link is not a seat credential');
   const requested = (await request(h, 'POST', `${path}/join`, guest, { token })).json();
   assert.equal(requested.status, 'waiting', 'redeeming the link only files a request');
-  assert.equal((await request(h, 'GET', path, guest)).statusCode, 404, 'a request is not a seat');
+  const watching = (await request(h, 'GET', path, guest)).json();
+  assert.equal(watching.you.spectating, true, 'a redeemed invite opens only the spectator view');
+  assert.equal(watching.you.seat, 0);
+  configureTable(h, tableId);
   const approved = h.play.command('1001', tableId, 'approve-guest-1', {
     type: 'buyin', userId: '1002', amountMinor: 0, currency: 'USD', chips: 1000, requestId: requested.requestId,
   });
   assert.ok(approved.ok, approved.ok ? '' : `${approved.code}: ${approved.error}`);
   assert.equal((await request(h, 'GET', path, guest)).json().seats[1].userId, '1002');
-  // The Table master is told a request arrived; the link is never posted where anyone else can read it.
-  await h.bot.settled();
-  const notice = h.fake.messages.filter((entry) => entry.channelId === dm && entry.content.includes('waiting to enter'));
-  assert.equal(notice.length, 1);
-  assert.match(notice[0].content, new RegExp(`/tables/${tableId}/manage`));
-  assert.equal(h.fake.messages.filter((entry) => entry.channelId !== dm).length, 0);
+  assert.equal(h.fake.messages.length, 1, 'new requests are surfaced on the table, not sent as another DM link');
 
-  // Only the room DM carries the invite; the entry notice names the table but never a join link.
+  // Only the original room DM carries links.
   const roomDms = () => h.fake.messages.filter((entry) => /\/join\/[\w-]{22}#[\w-]{43}/.test(entry.content)).length;
   h = await h.restart();
   await h.bot.receive(create);
@@ -71,6 +69,7 @@ test('!pokerleaderboard ranks corrected cash totals only for consenting players 
   t.after(() => h.close());
   const [host, guest, other] = await Promise.all(['1001', '1002', '1003'].map((id) => signIn(h, id)));
   const { tableId, invite } = (await request(h, 'POST', '/api/tables', host)).json();
+  configureTable(h, tableId);
   for (const userId of ['1001', '1002', '1003']) {
     const cookie = userId === '1001' ? host : userId === '1002' ? guest : other;
     const entered = (await request(h, 'POST', `/api/tables/${tableId}/join`, cookie, { token: invite })).json();

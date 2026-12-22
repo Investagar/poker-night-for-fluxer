@@ -1,14 +1,35 @@
-/** Wire types shared by the server and the browser. Pure declarations only: the web build imports this file. */
+/** Shared wire types and constants for the server and the browser build. */
 
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 10;
 export const MAX_MINOR = 100_000_000_000;
 export const MAX_CHIPS = 1_000_000_000;
 export const MAX_CORRECTION_REASON = 120;
 
+export const AMOUNT_DISPLAYS = ['chips', 'currency'] as const;
+export type AmountDisplay = typeof AMOUNT_DISPLAYS[number];
+
 export const CHIP_COLORS = ['white', 'red', 'blue', 'green', 'black'] as const;
 export type ChipColor = typeof CHIP_COLORS[number];
 export type ChipDenominations = Record<ChipColor, number>;
-export const DEFAULT_CHIP_DENOMINATIONS: ChipDenominations = { white: 1, red: 5, blue: 10, green: 25, black: 100 };
+
+/**
+ * Chip values follow the big blind so a stack breaks into a readable handful of colors; white stays one unit.
+ * The 1 / 5 / 10 / 25 / 100 ladder is the 5/10-blind baseline. Tables never configure colors by hand.
+ */
+export function chipDenominations(bigBlind: number): ChipDenominations {
+  const unit = Math.max(1, Math.min(Math.floor(bigBlind / 10), MAX_CHIPS / 100));
+  return { white: 1, red: unit * 5, blue: unit * 10, green: unit * 25, black: unit * 100 };
+}
+
+export const AVATAR_HATS = ['none', 'duck', 'wizard', 'santa', 'cowboy'] as const;
+export type AvatarHat = typeof AVATAR_HATS[number];
+
+export const TABLE_ROOMS = ['after-hours', 'winter-lodge', 'moonbase'] as const;
+export type TableRoom = typeof TABLE_ROOMS[number];
+
+export type AppearanceCommand =
+  | { type: 'set-room'; room: TableRoom }
+  | { type: 'set-hat'; hat: AvatarHat };
 
 export interface User {
   id: string;
@@ -39,8 +60,10 @@ export interface Settings {
   /** Default recorded buy-in for that form, in integer minor units of `currency`. */
   buyInMinor: number;
   currency: string;
-  /** Amount of chip units per color; absent in legacy settings. White is always one unit. */
-  denominations?: ChipDenominations;
+  /** How the felt renders chip units: raw numbers or the table currency at one unit per chip. */
+  displayUnit: AmountDisplay;
+  /** Value of one chip in currency minor units; currency displays convert through it so cents work. */
+  chipValueMinor: number;
 }
 
 /** A player's public part in the current hand. Hole cards are never included here. */
@@ -51,14 +74,26 @@ export interface SeatHand {
   allIn: boolean;
 }
 
+export interface TableAction {
+  id: string;
+  seat: number;
+  street: Street;
+  action: Action;
+  /** Actual call, or the street total for a bet/raise. */
+  amount: number | null;
+  spent: number;
+}
+
 export interface SeatView {
   seat: number;
   userId: string;
   name: string;
   avatar: string | null;
+  hat: AvatarHat;
   connected: boolean;
   stack: number;
   away: boolean;
+  pendingAdjustment: number | null;
   hand: SeatHand | null;
 }
 
@@ -70,6 +105,8 @@ export interface HandView {
   smallBlind: number;
   bigBlind: number;
   pot: number;
+  /** Matched contributions, excluding the uncalled top wager. */
+  pots: { amount: number }[];
   currentBet: number;
   toAct: number | null;
   turn: number;
@@ -90,7 +127,7 @@ export interface LastHand {
   board: CardName[];
   showdown: boolean;
   pots: { amount: number; eligible: number[]; winners: { seat: number; amount: number }[] }[];
-  /** Only hands still live at showdown. Folded hands are never revealed. */
+  /** Live showdown hands and any uncontested winner who chose to show. */
   shown: { seat: number; cards: CardName[]; label: string }[];
   net: { seat: number; amount: number }[];
 }
@@ -98,12 +135,10 @@ export interface LastHand {
 export interface EntryRequest {
   id: number;
   user: User;
-  remaining: number;
 }
 
 export interface EntryStatus {
   status: 'none' | 'waiting' | 'declined' | 'seated' | 'closed';
-  remaining?: number;
   requestId?: number;
 }
 
@@ -115,16 +150,20 @@ export interface Snapshot {
   serverNow: number;
   hostId: string;
   closed: boolean;
+  room: TableRoom;
   currencyLocked: boolean;
+  displayConfigured: boolean;
   botPosts: boolean;
   settings: Settings;
-  game: { running: boolean; paused: boolean; handNo: number; dealer: number | null; nextHandAt: number | null };
+  game: { running: boolean; paused: boolean; handNo: number; dealer: number | null; nextHandAt: number | null; revealPending: boolean };
   seats: (SeatView | null)[];
+  spectators: User[];
+  actions: TableAction[];
   /** Only the table master gets the pending entry queue. */
   entryRequests: EntryRequest[];
   hand: HandView | null;
   /** Private to the recipient. */
-  you: { seat: number; cards: CardName[]; options: Options | null; boughtIn: boolean };
+  you: { seat: number; cards: CardName[]; options: Options | null; boughtIn: boolean; spectating: boolean; revealUntil: number | null };
   last: HandHistory | null;
 }
 
@@ -166,17 +205,31 @@ export interface HistoryTable {
   closed: boolean;
 }
 
+export interface ChipAdjustment {
+  id: number;
+  name: string;
+  actorName: string;
+  delta: number;
+  reason: string;
+  createdAt: number;
+  appliedAt: number | null;
+}
+
 export interface LedgerView {
   tableId: string;
   host: boolean;
   hostName: string;
   closed: boolean;
   botPosts: boolean;
+  settings: Settings;
   entries: LedgerEntry[];
   totals: { userId: string; name: string; currency: string; inMinor: number; outMinor: number; netMinor: number }[];
   hands: HandHistory[];
   next: number | null;
   nextHand: number | null;
+  adjustments: ChipAdjustment[];
+  nextAdjustment: number | null;
+  outstanding: { userId: string; name: string; stack: number }[];
 }
 
 export type NotificationRequest =
@@ -190,9 +243,16 @@ export interface NotificationResult {
 
 export type Command =
   | { type: 'act'; handId: number; turn: number; action: Action; amount?: number }
-  | { type: 'settings'; settings: Settings }
-  | { type: 'start'; dealer?: number }
+  | { type: 'settings'; settings: Partial<Settings> }
+  | { type: 'start' }
   | { type: 'stop' }
+  | { type: 'continue' }
+  | { type: 'deal-now' }
+  | { type: 'pause' }
+  | { type: 'reveal'; handId: number; show: boolean }
+  | { type: 'adjust-stack'; userId: string; expectedStack: number; stack: number; reason?: string }
+  | { type: 'transfer-host'; userId: string }
+  | AppearanceCommand
   | { type: 'resume' }
   | { type: 'buyin'; userId: string; amountMinor: number; currency: string; chips: number; requestId?: number }
   | { type: 'cashout'; userId: string; amountMinor: number; currency: string; chips: number }

@@ -118,6 +118,11 @@ export class FakeFluxer {
         .end('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="teal"/></svg>');
       return;
     }
+    if (/^\/media\/avatars\/\d+\/hash\d+\.webp$/.test(path)) {
+      response.writeHead(200, { 'content-type': 'image/svg+xml' })
+        .end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64"><path fill="#7770c4" d="M0 0h64v64H0z"/><circle cx="32" cy="24" r="14" fill="#ffd0a3"/><path d="M5 64a27 27 0 0 1 54 0" fill="#ef8e84"/></svg>');
+      return;
+    }
     if (path.startsWith('/login/')) {
       // Browser tests pick the signed-in Fluxer account by visiting this page first.
       const id = decodeURIComponent(path.slice('/login/'.length));

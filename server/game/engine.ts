@@ -1,10 +1,11 @@
+import { currencyDigits, MAX_CHIP_VALUE } from '../currency.ts';
 import { isRecord } from '../guards.ts';
-import { type Action, CHIP_COLORS, type ChipDenominations, DEFAULT_CHIP_DENOMINATIONS, MAX_CHIPS, MAX_MINOR, type Options, type Settings, type Street } from '../protocol.ts';
+import { type Action, AMOUNT_DISPLAYS, MAX_CHIPS, MAX_MINOR, type Options, type Settings, type Street, type TableAction } from '../protocol.ts';
 import type { Card } from './cards.ts';
 import { describe, evaluate } from './evaluate.ts';
 
-// Re-exported so settlement code can import them alongside the engine's rules.
-export { DEFAULT_CHIP_DENOMINATIONS, MAX_CHIPS };
+// Re-exported so settlement code can import it alongside the engine's rules.
+export { MAX_CHIPS };
 
 export type { Action, Options, Settings, Street } from '../protocol.ts';
 
@@ -13,7 +14,7 @@ export type { Action, Options, Settings, Street } from '../protocol.ts';
  * takes time and the deck explicitly, so outcomes are reproducible in tests.
  *
  * House rules, all enforced here:
- * - Positions: seats 1..10 clockwise. The host picks the first button from eligible seats; afterwards the button moves
+ * - Positions: seats 1..10 clockwise. The first button is set from the eligible seats; afterwards it moves
  *   to the next eligible seat clockwise. Eligible = seated, chips > 0, not away. Heads-up, the button posts the small
  *   blind and acts first before the flop and last after it.
  * - Short blinds: a player who cannot cover a blind posts all remaining chips and is all-in. The amount to call is
@@ -27,14 +28,20 @@ export type { Action, Options, Settings, Street } from '../protocol.ts';
  * - Odd chips from a split go one at a time to the winners in seat order starting left of the button.
  * - Missed turns: at the deadline the server checks if that is legal, otherwise folds. Two missed turns in a row mark
  *   the player away: they act the same way instantly for the rest of the hand and are not dealt in until they return.
- *   There are no dead or missed-blind penalties.
- * - Showdown reveals every hand still live. Folded hands are never revealed.
+ *   There are no dead or missed-blind penalties. Heads-up, both funded seats are woken between hands so a timeout can
+ *   never leave the table permanently idle.
+ * - Showdown reveals every hand still live. An uncontested winner can reveal voluntarily. Folded hands stay private.
  */
 
 export const HAND_GAP_MS = 5000;
+export const REVEAL_MS = 7000;
+/** How long every player sees an uncontested winner's cards after they choose Show. */
+export const SHOWN_HOLD_MS = 4000;
+/** Showdowns reveal several hands and their ranks before the next deal, so hold them longer. */
+export const SHOWDOWN_HOLD_MS = 6500;
 export const MIN_PLAYERS = 2;
 
-export const DEFAULT_SETTINGS: Settings = { smallBlind: 5, bigBlind: 10, turnSeconds: 30, startingChips: 1000, buyInMinor: 0, currency: 'USD' };
+export const DEFAULT_SETTINGS: Settings = { smallBlind: 5, bigBlind: 10, turnSeconds: 30, startingChips: 1000, buyInMinor: 0, currency: 'USD', displayUnit: 'chips', chipValueMinor: 100 };
 
 export interface SeatState {
   seat: number;
@@ -72,6 +79,7 @@ export interface Hand {
   toAct: number | null;
   turn: number;
   deadline: number | null;
+  actions?: TableAction[];
 }
 
 export interface PotResult {
@@ -96,15 +104,16 @@ export interface Game {
   paused: boolean;
   /** Button of the current or most recent hand. */
   dealer: number | null;
-  /** Host's choice of button for the next hand, overriding normal rotation. */
-  nextDealer: number | null;
   handNo: number;
   nextHandAt: number | null;
   hand: Hand | null;
   last: HandResult | null;
+  pausedMs?: number;
+  actions?: TableAction[];
+  privateWinner?: { userId: string; seat: number; cards: Card[]; until: number };
 }
 
-export const NEW_GAME: Game = { running: false, paused: false, dealer: null, nextDealer: null, handNo: 0, nextHandAt: null, hand: null, last: null };
+export const NEW_GAME: Game = { running: false, paused: false, dealer: null, handNo: 0, nextHandAt: null, hand: null, last: null };
 
 export interface TableState {
   settings: Settings;
@@ -115,6 +124,8 @@ export interface TableState {
 export interface Context {
   now: number;
   deck: () => Card[];
+  /** Draws the first button of a game from the seated players with chips; the engine rotates it after that. */
+  dealer: (seats: number[]) => number;
 }
 
 export class RuleError extends Error {
@@ -138,6 +149,13 @@ function clockwise<T extends { seat: number }>(items: T[], after: number): T[] {
   const sorted = [...items].sort((a, b) => a.seat - b.seat);
   const index = sorted.findIndex((item) => item.seat > after);
   return index < 0 ? sorted : [...sorted.slice(index), ...sorted.slice(0, index)];
+}
+
+/** The context's first-button draw must return a seated player with chips. */
+function drawnDealer(eligible: number[], ctx: Context): number {
+  const seat = ctx.dealer(eligible);
+  if (!eligible.includes(seat)) throw new RuleError('bad-dealer', 'The dealer draw must choose a seated player with chips.');
+  return seat;
 }
 
 function toCall(hand: Hand, p: HandPlayer): number {
@@ -184,19 +202,17 @@ function put(state: TableState, p: HandPlayer, amount: number): void {
   if (seat.stack === 0) p.allIn = true;
 }
 
-/** Host starts (or restarts) dealing. The first start must name the button; later starts may override rotation. */
-export function startGame(state: TableState, dealer: number | undefined, ctx: Context): void {
+/** Host starts or restarts dealing. The context's dealer draw picks the first button; later hands rotate. */
+export function startGame(state: TableState, ctx: Context): void {
   const { game } = state;
   if (game.running) throw new RuleError('already-running', 'The game is already running.');
-  const eligible = eligibleSeats(state);
-  if (eligible.length < MIN_PLAYERS) throw new RuleError('not-enough-players', 'At least two seated players need chips to start.');
-  if (dealer === undefined ? game.dealer === null : !eligible.includes(dealer)) {
-    throw new RuleError('bad-dealer', 'Choose the dealer from seated players who have chips.');
-  }
-  if (dealer !== undefined) game.nextDealer = dealer;
+  if (game.paused) throw new RuleError('paused', 'Resume the table before starting another hand.');
+  if (game.hand) throw new RuleError('hand-in-progress', 'Use Keep dealing to cancel the stop after this hand.');
+  if (eligibleSeats(state).length < MIN_PLAYERS) throw new RuleError('not-enough-players', 'At least two seated players need chips to start.');
   game.running = true;
   game.nextHandAt = null;
-  if (!game.hand) dealHand(state, ctx);
+  if (game.privateWinner && game.privateWinner.until > ctx.now) maybeSchedule(state, ctx.now);
+  else dealHand(state, ctx);
 }
 
 export function validateSettings(value: unknown): Settings {
@@ -208,50 +224,51 @@ export function validateSettings(value: unknown): Settings {
     }
     return n;
   };
+  const displayUnit = input.displayUnit === undefined
+    ? 'chips' as const
+    : AMOUNT_DISPLAYS.find((unit) => unit === input.displayUnit);
+  if (!displayUnit) throw new RuleError('bad-settings', 'Amount display must be chips or currency.');
+  const currency = input.currency;
+  if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) {
+    throw new RuleError('bad-settings', 'currency must be a three-letter ISO code.');
+  }
+  const scale = 10 ** currencyDigits(currency);
+  const chipValueMinor = input.chipValueMinor === undefined ? scale : int('chipValueMinor', 1, MAX_CHIP_VALUE * scale);
   const settings: Settings = {
     smallBlind: int('smallBlind', 1, 1_000_000_000),
     bigBlind: int('bigBlind', 1, 1_000_000_000),
     turnSeconds: int('turnSeconds', 10, 300),
     startingChips: int('startingChips', 1, MAX_CHIPS),
     buyInMinor: int('buyInMinor', 0, MAX_MINOR),
-    currency: typeof input.currency === 'string' && /^[A-Z]{3}$/.test(input.currency) ? input.currency : '',
+    currency,
+    displayUnit,
+    chipValueMinor,
   };
-  if (!settings.currency) throw new RuleError('bad-settings', 'currency must be a three-letter ISO code.');
   if (settings.bigBlind < settings.smallBlind) throw new RuleError('bad-settings', 'The big blind must be at least the small blind.');
   if (settings.startingChips < settings.bigBlind) throw new RuleError('bad-settings', 'The starting stack must cover at least one big blind.');
-  settings.denominations = normalizeDenominations(input.denominations ?? DEFAULT_CHIP_DENOMINATIONS);
   return settings;
 }
 
-/**
- * Denominations are the per-color chip-unit display values: positive, whole, pairwise distinct, and white is always
- * one unit. Legacy data omitting the field plays with the defaults.
- */
-export function normalizeDenominations(value: unknown): ChipDenominations {
-  const input = isRecord(value) ? value : {};
-  const seen = new Set<number>();
-  const out = {} as ChipDenominations;
-  for (const color of CHIP_COLORS) {
-    const raw = input[color] ?? DEFAULT_CHIP_DENOMINATIONS[color];
-    if (color === 'white' && raw !== 1) throw new RuleError('bad-settings', 'The white chip is always one unit.');
-    if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 1 || raw > MAX_CHIPS || seen.has(raw)) {
-      throw new RuleError('bad-settings', `The ${color} chip value must be a unique whole number of chip units.`);
+export function changeSettings(state: TableState, patch: Partial<Settings>): void {
+  if (state.game.hand) {
+    if (Object.keys(patch).some((key) => key !== 'turnSeconds')) {
+      throw new RuleError('hand-in-progress', 'Settings can change only between hands; turn time can change for the next turn.');
     }
-    seen.add(raw);
-    out[color] = raw;
+    state.settings = validateSettings({ ...state.settings, ...patch });
+    return;
   }
-  return out;
+  const next = { ...state.settings, ...patch };
+  if (next.currency !== state.settings.currency && patch.chipValueMinor === undefined && /^[A-Z]{3}$/.test(next.currency)) {
+    const factor = 10 ** (currencyDigits(next.currency) - currencyDigits(state.settings.currency));
+    next.chipValueMinor = Math.max(1, Math.round(state.settings.chipValueMinor * factor));
+  }
+  state.settings = validateSettings(next);
 }
 
-export function changeSettings(state: TableState, value: unknown): void {
-  if (state.game.hand) throw new RuleError('hand-in-progress', 'Settings can change only between hands.');
-  state.settings = validateSettings(value);
-}
-
-/** Adds a starting stack for a seated player with no chips, between hands only. `amount` defaults to settings. */
+/** Issue chips to a player who is not participating in the current hand. */
 export function buyIn(state: TableState, seat: number, ctx: Context, amount: number = state.settings.startingChips): number {
   const s = seatState(state, seat);
-  if (state.game.hand) throw new RuleError('in-hand', 'You can buy in once the current hand ends.');
+  if (state.game.hand?.players.some((p) => p.seat === seat)) throw new RuleError('in-hand', 'This player can buy in once their hand ends.');
   if (s.stack > 0) throw new RuleError('has-chips', 'You can buy in again only when you have no chips.');
   if (!Number.isSafeInteger(amount) || amount < 1 || amount > MAX_CHIPS) throw new RuleError('bad-chips', 'The issued stack must be a whole number of chip units.');
   s.stack = amount;
@@ -272,12 +289,50 @@ export function stopGame(state: TableState): void {
   state.game.nextHandAt = null;
 }
 
-/** Schedules the next deal when the table is running, idle, and has enough eligible players. */
+/** Reconcile the deal clock after a hand, a stack change, or a return to play. */
 export function maybeSchedule(state: TableState, now: number): void {
   const { game } = state;
-  if (game.running && !game.hand && game.nextHandAt === null && eligibleSeats(state).length >= MIN_PLAYERS) {
-    game.nextHandAt = now + HAND_GAP_MS;
+  if (!game.running || game.paused || game.hand) return;
+  let funded = 0;
+  let eligible = 0;
+  for (const seat of state.seats) {
+    if (seat.stack === 0) continue;
+    funded += 1;
+    if (!seat.away) eligible += 1;
   }
+  // A cash-out can also turn a multiway table into heads-up with one away seat.
+  if (eligible === 1 && funded === MIN_PLAYERS) {
+    for (const seat of state.seats) {
+      if (seat.stack > 0) {
+        seat.away = false;
+        seat.missed = 0;
+      }
+    }
+    eligible = funded;
+  }
+  if (eligible < MIN_PLAYERS) {
+    game.nextHandAt = null;
+  } else if (game.nextHandAt === null) {
+    const showdownUntil = game.last?.showdown ? game.last.endedAt + SHOWDOWN_HOLD_MS : 0;
+    game.nextHandAt = Math.max(now + (game.pausedMs ?? HAND_GAP_MS), game.privateWinner?.until ?? 0, showdownUntil);
+  }
+}
+
+/** Host request to skip the remaining between-hand wait once no winner decision is pending. */
+export function dealNow(state: TableState, ctx: Context): void {
+  const { game } = state;
+  if (game.hand) throw new RuleError('hand-in-progress', 'A hand is already in progress.');
+  if (game.paused) throw new RuleError('paused', 'Resume the table before dealing.');
+  if (!game.running) throw new RuleError('not-running', 'Start dealing before requesting the next hand.');
+  if (game.privateWinner) {
+    if (game.privateWinner.until > ctx.now) {
+      throw new RuleError('reveal-pending', 'Wait for the winning player to choose whether to show cards.');
+    }
+    delete game.privateWinner;
+  }
+  if (game.nextHandAt === null) throw new RuleError('not-waiting', 'The next hand is not scheduled.');
+  if (eligibleSeats(state).length < MIN_PLAYERS) throw new RuleError('not-enough-players', 'At least two seated players need chips to deal.');
+  dealHand(state, ctx);
 }
 
 export function dealHand(state: TableState, ctx: Context): void {
@@ -285,10 +340,9 @@ export function dealHand(state: TableState, ctx: Context): void {
   game.nextHandAt = null;
   if (game.hand) throw new RuleError('hand-in-progress', 'A hand is already in progress.');
   const eligible = eligibleSeats(state);
-  if (!game.running || eligible.length < MIN_PLAYERS) return;
+  if (!game.running || game.paused || eligible.length < MIN_PLAYERS) return;
   const players = state.seats.filter((s) => eligible.includes(s.seat));
-  const dealer = game.nextDealer !== null && eligible.includes(game.nextDealer) ? game.nextDealer : clockwise(players, game.dealer ?? 0)[0].seat;
-  game.nextDealer = null;
+  const dealer = game.dealer === null ? drawnDealer(eligible, ctx) : clockwise(players, game.dealer)[0].seat;
   const order = clockwise(players, dealer);
   const headsUp = order.length === 2;
   const smallBlind = headsUp ? dealer : order[0].seat;
@@ -313,7 +367,8 @@ export function dealHand(state: TableState, ctx: Context): void {
   game.handNo = hand.id;
   game.dealer = dealer;
   game.hand = hand;
-  game.last = null;
+  delete game.privateWinner;
+  delete game.actions;
   put(state, hand.players.find((p) => p.seat === smallBlind)!, settings.smallBlind);
   put(state, hand.players.find((p) => p.seat === bigBlind)!, settings.bigBlind);
   advance(state, bigBlind, ctx);
@@ -368,6 +423,8 @@ function apply(state: TableState, p: HandPlayer, action: Action, amount: number 
   const hand = state.game.hand!;
   const stack = seatState(state, p.seat).stack;
   const owed = toCall(hand, p);
+  const intent = action;
+  const previousBet = p.bet;
   if (action === 'allin') {
     const legal = options(state, p.seat)?.raise;
     // Without a legal raise (short stack, or betting not reopened), all-in means calling what is owed.
@@ -417,6 +474,14 @@ function apply(state: TableState, p: HandPlayer, action: Action, amount: number 
       throw new RuleError('illegal-action', `Unknown action ${String(never)}.`);
     }
   }
+  const spent = p.bet - previousBet;
+  const actions = hand.actions ??= [];
+  actions.push({
+    id: `${hand.id}:${hand.turn}`, seat: p.seat, street: hand.street, action: intent === 'allin' && p.allIn ? 'allin' : action,
+    amount: action === 'call' ? spent : action === 'bet' || action === 'raise' ? p.bet : null,
+    spent,
+  });
+  if (actions.length > 20) actions.shift();
 }
 
 export function act(state: TableState, seat: number, handId: number, turn: number, action: Action, amount: number | undefined, ctx: Context): void {
@@ -445,20 +510,28 @@ export function timeout(state: TableState, handId: number, turn: number, ctx: Co
   return true;
 }
 
-/** After a restart the interrupted turn is frozen until the host resumes; downtime never counts against a player. */
-export function pause(state: TableState): boolean {
-  const hand = state.game.hand;
-  if (!hand || state.game.paused) return false;
-  state.game.paused = true;
-  hand.deadline = null;
+/** Freeze the current action clock or the gap before a deal. */
+export function pause(state: TableState, now: number): boolean {
+  const { game } = state;
+  if (game.paused || (!game.hand && !game.running)) return false;
+  const deadline = game.hand?.deadline ?? game.nextHandAt;
+  if (deadline !== null) game.pausedMs = Math.max(0, deadline - now);
+  game.paused = true;
+  if (game.hand) game.hand.deadline = null;
+  game.nextHandAt = null;
   return true;
 }
 
 export function resume(state: TableState, ctx: Context): void {
-  const hand = state.game.hand;
-  if (!hand || !state.game.paused) throw new RuleError('not-paused', 'There is no paused hand.');
-  state.game.paused = false;
-  hand.deadline = ctx.now + state.settings.turnSeconds * 1000;
+  const { game } = state;
+  if (!game.paused) throw new RuleError('not-paused', 'The table is not paused.');
+  game.paused = false;
+  if (game.hand) {
+    game.hand.deadline = ctx.now + (game.pausedMs ?? state.settings.turnSeconds * 1000);
+  } else {
+    maybeSchedule(state, ctx.now);
+  }
+  delete game.pausedMs;
 }
 
 export function comeBack(state: TableState, seat: number, ctx: Context): void {
@@ -504,6 +577,11 @@ function finish(state: TableState, ctx: Context): void {
     shown: showdown ? live.map((p) => ({ seat: p.seat, userId: p.userId, cards: p.hole, label: describe(scores.get(p.seat)!) })) : [],
     net: hand.players.map((p) => ({ seat: p.seat, userId: p.userId, amount: (won.get(p.seat) ?? 0) - p.total })),
   };
+  if (!showdown) {
+    const winner = live[0];
+    state.game.privateWinner = { userId: winner.userId, seat: winner.seat, cards: winner.hole, until: ctx.now + REVEAL_MS };
+  }
+  state.game.actions = hand.actions ?? [];
   state.game.hand = null;
   maybeSchedule(state, ctx.now);
 }

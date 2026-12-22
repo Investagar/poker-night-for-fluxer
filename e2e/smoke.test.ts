@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Browser } from 'playwright-core';
-import { artifacts, launch, player, signIn, Stack } from './support.ts';
+import { artifacts, chooseTableUnits, launch, player, signIn, Stack } from './support.ts';
 
 let stack: Stack;
 let browser: Browser;
@@ -83,6 +83,7 @@ test('two isolated fake-auth browser sessions create and join, and a restart res
   await host.page.getByRole('heading', { name: 'Your tables' }).waitFor();
   await host.page.getByRole('button', { name: 'Create a table' }).click();
   await host.page.waitForURL(/\/tables\/[\w-]{22}$/);
+  await chooseTableUnits(host.page);
   const tableId = host.page.url().split('/').at(-1)!;
   await host.page.getByRole('button', { name: 'Invite', exact: true }).click();
   const invite = await host.page.getByLabel('Invite link').inputValue();
@@ -100,7 +101,6 @@ test('two isolated fake-auth browser sessions create and join, and a restart res
   const request = host.page.getByRole('list', { name: 'Pending entry requests' }).getByRole('listitem').first();
   await request.getByText(/ready to enter/).waitFor();
   await request.getByLabel('Chips (chip units)').fill('1000');
-  await request.getByLabel('Recorded cash (USD minor units)').fill('0');
   await request.getByRole('checkbox', { name: 'I confirm this entry and chip issuance.' }).check();
   await request.getByRole('button', { name: 'Approve' }).click();
   await guest.page.waitForURL(/\/tables\/[\w-]{22}$/);
@@ -116,8 +116,9 @@ test('two isolated fake-auth browser sessions create and join, and a restart res
 
   // A bot-managed table link opens the Table master dialog directly for the host.
   await host.page.goto(`${stack.origin}/tables/${tableId}/manage`);
-  await host.page.getByRole('dialog', { name: 'Table master' }).waitFor();
-  assert.ok(await host.page.getByRole('heading', { name: 'Table settings' }).isVisible());
+  const master = host.page.getByRole('dialog', { name: 'Table master' });
+  await master.getByRole('button', { name: 'Settings', exact: true }).click();
+  await master.getByRole('heading', { name: 'Table settings' }).waitFor();
   await host.page.keyboard.press('Escape');
   await host.context.close();
   await guest.context.close();

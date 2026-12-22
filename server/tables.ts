@@ -68,29 +68,29 @@ export class Tables {
     }
     const tableId = randomBytes(16).toString('base64url');
     const now = this.now();
-    this.db.prepare('INSERT INTO tables (id, host_id, created_at) VALUES (?, ?, ?)').run(tableId, hostId, now);
+    this.db.prepare('INSERT INTO tables (id, host_id, created_at, display_configured) VALUES (?, ?, ?, 0)').run(tableId, hostId, now);
     this.db.prepare('INSERT INTO seats (table_id, seat, user_id, joined_at) VALUES (?, 1, ?, ?)').run(tableId, hostId, now);
     return { tableId, invite: this.newInvite(tableId) };
   }
 
   entryStatus(userId: string, tableId: string): EntryStatus {
     if (this.seatOf(tableId, userId) !== null) return { status: 'seated' };
-    const row = this.db.prepare(`SELECT r.id, r.declined, t.closed_at, json_array_length(r.remaining) AS remaining
+    const row = this.db.prepare(`SELECT r.id, r.declined, t.closed_at
       FROM table_entry_requests r JOIN tables t ON t.id = r.table_id
       WHERE r.table_id = ? AND r.user_id = ?`).get(tableId, userId);
     if (!row) return { status: 'none' };
     if (row.closed_at !== null) return { status: 'closed' };
     if (row.declined) return { status: 'declined' };
-    return { status: 'waiting', requestId: Number(row.id), remaining: Number(row.remaining) };
+    return { status: 'waiting', requestId: Number(row.id) };
   }
 
-  /** A redeemed invite requests admission; it cannot grant a seat or expose a live hand. */
-  requestEntry(userId: string, tableId: string, token: unknown): { state: EntryStatus; notifyHost: string | null } {
+  /** Redeeming an invite opens a spectator view, not a seat. */
+  requestEntry(userId: string, tableId: string, token: unknown): { state: EntryStatus; changed: boolean } {
     return transaction(this.db, () => {
       const table = this.table(tableId);
       if (!table || table.closed_at !== null) throw new Problem(404, 'invite-invalid', 'This invite is invalid or the table has closed.');
       const state = this.entryStatus(userId, tableId);
-      if (state.status === 'seated' || state.status === 'waiting') return { state, notifyHost: null };
+      if (state.status === 'seated' || state.status === 'waiting') return { state, changed: false };
       if (typeof token !== 'string' || !TOKEN.test(token) || !this.db.prepare(
         'SELECT 1 FROM invites WHERE token_hash = ? AND table_id = ? AND revoked_at IS NULL',
       ).get(hashToken(token), tableId)) throw new Problem(403, 'invite-invalid', 'This invite link is invalid or has been replaced.');
@@ -100,41 +100,34 @@ export class Tables {
       if (scalar(this.db, 'SELECT count(*) FROM table_entry_requests WHERE table_id = ? AND declined = 0', tableId) >= MAX_PENDING_ENTRIES) {
         throw new Problem(409, 'entry-queue-full', 'Too many requests are waiting for the Table master. Try again later.');
       }
-      // Record who still has to hold the button. The in-flight hand started before this request.
-      const players = this.db.prepare(`SELECT s.user_id FROM seats s JOIN tables t ON t.id = s.table_id
-        WHERE s.table_id = ? AND json_extract(t.game, '$.handNo') > 0
-          AND (s.stack > 0 OR EXISTS (SELECT 1 FROM json_each(t.game, '$.hand.players') p
-            WHERE json_extract(p.value, '$.userId') = s.user_id))`).all(tableId).map((row) => String(row.user_id));
       this.db.prepare('DELETE FROM table_entry_requests WHERE table_id = ? AND user_id = ?').run(tableId, userId);
-      const request = this.db.prepare(`INSERT INTO table_entry_requests (table_id, user_id, remaining, requested_hand)
-        VALUES (?, ?, ?, (SELECT coalesce(json_extract(game, '$.handNo'), 0) FROM tables WHERE id = ?)) RETURNING id`)
-        .get(tableId, userId, JSON.stringify(players), tableId);
+      const request = this.db.prepare('INSERT INTO table_entry_requests (table_id, user_id) VALUES (?, ?) RETURNING id')
+        .get(tableId, userId);
       this.db.prepare('UPDATE tables SET version = version + 1 WHERE id = ?').run(tableId);
-      return { state: { status: 'waiting', requestId: Number(request!.id), remaining: players.length }, notifyHost: table.host_id };
+      return { state: { status: 'waiting', requestId: Number(request!.id) }, changed: true };
     });
   }
 
   entryRequests(tableId: string): EntryRequest[] {
-    return this.db.prepare(`SELECT r.id, u.id AS user_id, u.name, u.avatar, json_array_length(r.remaining) AS remaining
+    return this.db.prepare(`SELECT r.id, u.id AS user_id, u.name, u.avatar
       FROM table_entry_requests r JOIN users u ON u.id = r.user_id JOIN tables t ON t.id = r.table_id
       WHERE r.table_id = ? AND r.declined = 0 AND t.closed_at IS NULL
       ORDER BY r.id`).all(tableId).map((row) => ({
       id: Number(row.id),
       user: { id: String(row.user_id), name: String(row.name), avatar: typeof row.avatar === 'string' ? row.avatar : null },
-      remaining: Number(row.remaining),
     }));
   }
 
   approveEntry(tableId: string, userId: string, requestId: number, taken: number[]): number {
-    const row = this.db.prepare(`SELECT json_array_length(remaining) AS remaining FROM table_entry_requests
+    const row = this.db.prepare(`SELECT 1 FROM table_entry_requests
       WHERE id = ? AND table_id = ? AND user_id = ? AND declined = 0`).get(requestId, tableId, userId);
     if (!row) throw new RuleError('stale-buyin', 'This player no longer has that pending buy-in request.');
-    if (Number(row.remaining) > 0) throw new RuleError('orbit-pending', 'Wait for the initial players to complete one dealer rotation.');
     let seat = 1;
     while (taken.includes(seat)) seat += 1;
     if (seat > SEATS) throw new RuleError('table-full', 'This table is full.');
-    this.db.prepare('INSERT INTO seats (table_id, seat, user_id, joined_at) VALUES (?, ?, ?, ?)')
-      .run(tableId, seat, userId, this.now());
+    this.db.prepare(`INSERT INTO seats (table_id, seat, user_id, joined_at)
+      VALUES (?, ?, ?, max(?, coalesce((SELECT max(joined_at) + 1 FROM seats WHERE table_id = ?), 0)))`)
+      .run(tableId, seat, userId, this.now(), tableId);
     this.db.prepare('DELETE FROM table_entry_requests WHERE id = ?').run(requestId);
     return seat;
   }
@@ -145,15 +138,26 @@ export class Tables {
     if (changed.changes === 0) throw new RuleError('stale-buyin', 'That request is no longer pending.');
   }
 
-  advanceEntryOrbit(tableId: string, seated: string[], completedDealer: string | null, completedHand: number): void {
-    // Skipping an away seat doesn't count as taking the button. Only a completed
-    // deal after the request or leaving the table removes a player from the orbit.
-    this.db.prepare(`UPDATE table_entry_requests AS r SET remaining = (
-      SELECT coalesce(json_group_array(p.value), '[]') FROM json_each(r.remaining) p
-      WHERE p.value IN (SELECT value FROM json_each(?))
-        AND (?2 IS NULL OR NOT (p.value = ?2 AND ?3 > r.requested_hand))
-    ) WHERE r.table_id = ?4 AND r.declined = 0 AND r.remaining != '[]'`)
-      .run(JSON.stringify(seated), completedDealer, completedHand, tableId);
+  requireViewer(userId: string, tableId: string): void {
+    const { status } = this.entryStatus(userId, tableId);
+    if (status === 'seated' || status === 'waiting') return;
+    throw new Problem(404, status === 'none' ? 'not-found' : 'spectating-ended', 'Table not found. Ask the host for an invite.');
+  }
+
+  /** Only seated players with a live tab qualify; spectators cannot inherit a table. */
+  hostSuccessor(tableId: string, connected: ReadonlySet<string>): string | undefined {
+    const table = this.table(tableId);
+    if (!table || table.closed_at !== null || connected.has(table.host_id)) return;
+    const seats = this.db.prepare('SELECT user_id FROM seats WHERE table_id = ? ORDER BY joined_at, seat').all(tableId);
+    for (const { user_id } of seats) {
+      const id = String(user_id);
+      if (connected.has(id)) return id;
+    }
+  }
+
+  transferHost(tableId: string, userId: string): number {
+    const row = this.db.prepare('UPDATE tables SET host_id = ?, version = version + 1 WHERE id = ? RETURNING version').get(userId, tableId);
+    return Number(row!.version);
   }
 
   rotateInvite(userId: string, tableId: string): string {

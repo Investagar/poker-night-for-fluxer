@@ -26,6 +26,9 @@ export interface AppOptions {
   logger?: boolean;
   /** Test seam for a known deal; production always shuffles with node:crypto. */
   deck?: () => Card[];
+  /** Test seam for a fixed first-button draw; production draws uniformly with node:crypto. */
+  dealer?: (seats: number[]) => number;
+  hostGraceMs?: number;
 }
 
 export interface PokerApp {
@@ -43,6 +46,7 @@ interface TableRoute {
 }
 
 const MAX_MESSAGE_BYTES = 4096;
+const HOST_GRACE_MS = 15_000;
 
 function historyCursor(value: unknown): number {
   if (value === undefined) return Number.MAX_SAFE_INTEGER + 1;
@@ -64,14 +68,14 @@ function notificationRequest(value: unknown): NotificationRequest {
   throw new Problem(400, 'bad-notification', 'Provide a post ID and either a settlement request or the current invite token.');
 }
 
-export async function buildApp({ config, db, now = Date.now, logger = true, deck }: AppOptions): Promise<PokerApp> {
+export async function buildApp({ config, db, now = Date.now, logger = true, deck, dealer, hostGraceMs = HOST_GRACE_MS }: AppOptions): Promise<PokerApp> {
   const fluxer = new Fluxer(config);
   const auth = new Auth(config, db, fluxer, now);
   const tables = new Tables(db, now);
   const ledger = new Ledger(db);
   const notifications = new Notifications(db, config, fluxer, now);
   const botPosts = Boolean(config.channelId);
-  const play = new Play(db, now, ledger, botPosts, deck, tables);
+  const play = new Play(db, now, ledger, botPosts, tables, deck, dealer);
   // A sign-in costs two requests; ten friends behind one home NAT must fit in a burst.
   const authLimit = new RateLimiter(30, 30);
   const authGlobalLimit = new RateLimiter(600, 100);
@@ -101,10 +105,48 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
       return false;
     });
   };
-  const hub = new Hub((tableId, userId, connected) => play.view(tableId, userId, connected), now,
-    (connection) => auth.freshMember(connection.userId) ? true : authorizeView(connection));
+  const checkTableAccess = (connection: Connection): boolean => {
+    const status = tables.entryStatus(connection.userId, connection.tableId).status;
+    if (status === 'seated' || status === 'waiting') return true;
+    if (status !== 'none') connection.socket.close(4005, 'spectating-ended');
+    return false;
+  };
+  const hub = new Hub((tableId, userId, connected) => play.view(tableId, userId, connected), now, (connection) => {
+    if (!checkTableAccess(connection)) return Promise.resolve(false);
+    if (auth.freshMember(connection.userId)) return true;
+    const allowed = authorizeView(connection);
+    return allowed === true ? true : allowed.then((ok) => ok && checkTableAccess(connection));
+  });
+  const handoffs = new Map<string, NodeJS.Timeout>();
+  const reconcileHost = (tableId: string, connected: Set<string>) => {
+    const timer = handoffs.get(tableId);
+    if (!tables.hostSuccessor(tableId, connected)) {
+      clearTimeout(timer);
+      handoffs.delete(tableId);
+    } else if (!timer) {
+      const grace = setTimeout(() => {
+        handoffs.delete(tableId);
+        try {
+          const successor = tables.hostSuccessor(tableId, hub.connected(tableId));
+          if (successor) {
+            tables.transferHost(tableId, successor);
+            hub.broadcast(tableId);
+          }
+        } catch (error) {
+          app.log.error({ err: error }, 'table master handoff failed');
+        }
+      }, hostGraceMs);
+      grace.unref();
+      handoffs.set(tableId, grace);
+    }
+  };
+  hub.onPresence = reconcileHost;
+  play.isConnected = (tableId, userId) => hub.connected(tableId).has(userId);
   hub.onError = (error) => app.log.error({ err: error }, 'table snapshot failed');
-  play.onChange = (tableId) => hub.broadcast(tableId);
+  play.onChange = (tableId) => {
+    reconcileHost(tableId, hub.connected(tableId));
+    hub.broadcast(tableId);
+  };
   auth.onRevoked = (userId) => hub.close((connection) => connection.userId === userId, 4003, 'not-member');
   play.onError = (error) => app.log.error({ err: error }, 'table timer failed');
   const bot = new PokerBot(config, db, fluxer, tables, now, (message) => app.log.warn(message));
@@ -227,11 +269,17 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
     return { tables: ledger.tables((await requireMember(requireSession(request), reply)).id) };
   });
 
-  app.get<TableRoute & { Querystring: { before?: unknown; beforeHand?: unknown } }>('/api/history/:tableId', async (request, reply) => {
+  app.get<TableRoute & { Querystring: { before?: unknown; beforeHand?: unknown; beforeAdjustment?: unknown } }>('/api/history/:tableId', async (request, reply) => {
     reply.header('cache-control', 'no-store');
     const member = await requireMember(requireSession(request), reply);
-    const { before, beforeHand } = request.query;
-    return ledger.view(tableId(request), member.id, historyCursor(before), historyCursor(beforeHand), botPosts);
+    const { before, beforeHand, beforeAdjustment } = request.query;
+    return ledger.view(tableId(request), member.id, historyCursor(before), historyCursor(beforeHand), historyCursor(beforeAdjustment), botPosts);
+  });
+
+  app.get<TableRoute>('/api/history/:tableId/settings', async (request, reply) => {
+    reply.header('cache-control', 'no-store');
+    const member = await requireMember(requireSession(request), reply);
+    return ledger.historySettings(tableId(request), member.id);
   });
 
   app.post('/api/tables', async (request, reply) => {
@@ -245,7 +293,7 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
     reply.header('cache-control', 'no-store');
     const id = tableId(request);
     const member = await requireMember(requireSession(request), reply, id);
-    tables.requireSeated(member.id, id);
+    tables.requireViewer(member.id, id);
     return play.view(id, member.id, hub.connected(id));
   });
 
@@ -258,10 +306,7 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
     limitMutation(session);
     const member = await requireMember(session, reply);
     const result = tables.requestEntry(member.id, id, request.body.token);
-    if (result.notifyHost) {
-      hub.broadcast(id);
-      bot.notifyEntry(result.notifyHost, id, result.state.requestId!);
-    }
+    if (result.changed) hub.broadcast(id);
     return result.state;
   });
 
@@ -315,7 +360,9 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
     if (connection.socket.readyState !== connection.socket.OPEN || session.expiresAt <= now()) return;
     const ack = play.command(session.user.id, connection.tableId, id, command);
     hub.send(connection, ack);
-    if (ack.ok && isRecord(command) && command.type === 'leave') {
+    // A replayed leave can acknowledge an earlier visit after the player has rejoined.
+    if (ack.ok && isRecord(command) && command.type === 'leave'
+      && tables.entryStatus(session.user.id, connection.tableId).status === 'none') {
       hub.close((c) => c.tableId === connection.tableId && c.userId === session.user.id, 4004, 'left-table');
     }
   };
@@ -329,7 +376,7 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
       const id = tableId(request);
       const session = requireSession(request);
       const member = await auth.recheck(session, duringPlay(session, id));
-      tables.requireSeated(member.id, id);
+      tables.requireViewer(member.id, id);
     },
   }, (socket, request) => {
     const session = auth.session(request.headers.cookie);
@@ -380,6 +427,8 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
     bot.stop();
     play.stop();
     hub.stop();
+    for (const timer of handoffs.values()) clearTimeout(timer);
+    handoffs.clear();
   });
   hub.start();
   play.recover();

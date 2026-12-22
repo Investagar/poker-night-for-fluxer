@@ -1,8 +1,9 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { currencyDigits } from './currency.ts';
 
-const migrations = [
+const migrations: (string | ((db: DatabaseSync) => void))[] = [
   `
   CREATE TABLE users (
     id TEXT PRIMARY KEY,
@@ -141,6 +142,49 @@ const migrations = [
     UNIQUE (table_id, user_id)
   ) STRICT;
   `,
+  `
+  ALTER TABLE table_entry_requests DROP COLUMN requested_hand;
+  ALTER TABLE table_entry_requests DROP COLUMN remaining;
+  CREATE TABLE chip_adjustments (
+    id INTEGER PRIMARY KEY,
+    table_id TEXT NOT NULL REFERENCES tables(id),
+    user_id TEXT NOT NULL REFERENCES users(id),
+    actor_id TEXT NOT NULL REFERENCES users(id),
+    command_id TEXT NOT NULL,
+    delta INTEGER NOT NULL CHECK (delta != 0),
+    reason TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    applied_at INTEGER,
+    UNIQUE (table_id, actor_id, command_id),
+    FOREIGN KEY (table_id, actor_id, command_id) REFERENCES commands(table_id, user_id, command_id)
+      DEFERRABLE INITIALLY DEFERRED
+  ) STRICT;
+  CREATE INDEX chip_adjustments_table ON chip_adjustments(table_id, id);
+  CREATE UNIQUE INDEX chip_adjustments_pending ON chip_adjustments(table_id, user_id) WHERE applied_at IS NULL;
+  `,
+  `
+  ALTER TABLE seats ADD COLUMN hat TEXT NOT NULL DEFAULT 'none';
+  `,
+  `
+  ALTER TABLE tables ADD COLUMN room TEXT NOT NULL DEFAULT 'after-hours'
+    CHECK (room IN ('after-hours', 'winter-lodge', 'moonbase'));
+  `,
+  (db) => {
+    // Old chip prices used hundredths for every currency. Preserve major-unit value where the currency permits it.
+    const tables = db.prepare(`SELECT id, json_extract(settings, '$.currency') AS currency,
+      json_extract(settings, '$.chipValueMinor') AS price,
+      json_extract(settings, '$.displayUnit') AS unit FROM tables WHERE settings IS NOT NULL`);
+    const save = db.prepare(`UPDATE tables SET settings = json_set(settings, '$.chipValueMinor', ?, '$.displayUnit', ?) WHERE id = ?`);
+    for (const row of tables.all()) {
+      const scale = 10 ** currencyDigits(String(row.currency));
+      const price = typeof row.price === 'number' ? Math.max(1, Math.round((row.price * scale) / 100)) : scale;
+      if (price !== row.price || row.unit === null) save.run(price, row.unit ?? 'chips', row.id);
+    }
+  },
+  `
+  ALTER TABLE tables ADD COLUMN display_configured INTEGER NOT NULL DEFAULT 1
+    CHECK (display_configured IN (0, 1));
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;
@@ -153,7 +197,9 @@ export function openDatabase(path: string): DatabaseSync {
   if (current > SCHEMA_VERSION) throw new Error(`Database schema ${current} is newer than this release supports`);
   for (let version = current; version < SCHEMA_VERSION; version += 1) {
     transaction(db, () => {
-      db.exec(migrations[version]);
+      const migration = migrations[version];
+      if (typeof migration === 'string') db.exec(migration);
+      else migration(db);
       db.exec(`PRAGMA user_version = ${version + 1}`);
     });
   }

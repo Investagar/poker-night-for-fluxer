@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { DEFAULT_CHIP_DENOMINATIONS, DEFAULT_INSTANCE_BRANDING, type EntryStatus, type InstanceBranding, type TableSummary, type User } from '../server/protocol.ts';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { DEFAULT_INSTANCE_BRANDING, type AmountDisplay, type Command, type EntryStatus, type InstanceBranding, MAX_CHIPS, type Settings, type TableSummary, type User } from '../server/protocol.ts';
+import { formatMinor, stackAmounts } from './amounts.ts';
 import { api, ApiError } from './api.ts';
 import { useTableSocket } from './socket.ts';
-import { ChipLegend, DealControls, GameControls, HostControls } from './GameControls.tsx';
+import { DealControls, GameControls, HostControls, type HostSection } from './GameControls.tsx';
 import { Avatar, TableView } from './Table.tsx';
 import { BotPost } from './BotPost.tsx';
 import { History, HistoryIndex } from './History.tsx';
 import { InstanceName } from './branding.ts';
+import { play } from './sounds.ts';
 
 type Route =
   | { name: 'home' }
@@ -96,7 +98,7 @@ export function App() {
   const signOutTitle = useId();
   const signOutWarning = useId();
   /** Bot-managed table link pending sign-in; consumed once the host table loads. */
-  const [manageIntent, setManageIntent] = useState<string | null>(() => {
+  const [manageIntent] = useState<string | null>(() => {
     const initial = parseRoute(location.pathname);
     if (initial.name === 'table' && initial.manage) return initial.tableId;
     return readPendingMaster();
@@ -104,8 +106,11 @@ export function App() {
   const main = useRef<HTMLElement>(null);
   const previousRoute = useRef(route);
 
-  const navigate = useCallback((path: string, inviteToken?: string) => {
-    history.pushState(inviteToken ? { inviteToken } : null, '', path);
+  const navigate = useCallback((path: string, inviteToken?: string, fromTable?: string | null) => {
+    const destination = parseRoute(path);
+    const returnTableId = destination.name === 'table' || destination.name === 'join'
+      ? null : fromTable === undefined ? history.state?.returnTableId : fromTable;
+    history.pushState(inviteToken ? { inviteToken } : returnTableId ? { returnTableId } : null, '', path);
     setRoute(readRoute());
   }, []);
 
@@ -181,7 +186,7 @@ export function App() {
       await api('/auth/logout', { confirm: confirmed });
       setUser(null);
       setAuth('signed-out');
-      navigate('/');
+      navigate('/', undefined, null);
     } catch (e) {
       if (e instanceof ApiError && e.code === 'confirm-sign-out') {
         signOutDialog.current?.showModal();
@@ -196,6 +201,8 @@ export function App() {
 
   const signedIn = auth === 'signed-in' && user !== null;
   const atTable = signedIn && route.name === 'table';
+  const returnTableId: unknown = history.state?.returnTableId;
+  const returnPath = typeof returnTableId === 'string' && TABLE_ID.test(returnTableId) ? `/tables/${returnTableId}` : null;
   const message = typeof notice === 'string' ? notice : authNotice(notice.authCode, branding.name);
   const title = (
     <h1><a href="/" onClick={(e) => { e.preventDefault(); navigate('/'); }}>
@@ -216,19 +223,10 @@ export function App() {
                   onClick={() => void signOut()}>Sign out</button>
               </div>
             </div>
-            <dialog ref={signOutDialog} className="table-dialog" aria-labelledby={signOutTitle} aria-describedby={signOutWarning}
-              onCancel={(event) => { if (signingOut === 'confirming') event.preventDefault(); }}>
-              <div className="dialog-head"><h2 id={signOutTitle}>Sign out during a hand?</h2></div>
-              <p id={signOutWarning}>The hand will continue after you sign out. If you miss a turn, the table will check or fold for you. Two missed turns in a row mark you Away.</p>
-              <div className="button-row">
-                <button type="button" className="button primary" disabled={signingOut === 'confirming'}
-                  onClick={() => signOutDialog.current?.close()}>Stay signed in</button>
-                <button type="button" className="button danger" disabled={signingOut === 'confirming'}
-                  onClick={() => void signOut(true)}>Sign out anyway</button>
-              </div>
-            </dialog>
             {!atTable && (
               <nav className="app-nav" aria-label="Poker Night">
+                {returnPath && <a href={returnPath}
+                  onClick={(e) => { e.preventDefault(); navigate(returnPath); }}>← Back to table</a>}
                 <a href="/" aria-current={route.name === 'home' ? 'page' : undefined}
                   onClick={(e) => { e.preventDefault(); navigate('/'); }}>Your tables</a>
                 <a href="/history" aria-current={route.name === 'history' ? 'page' : undefined}
@@ -249,6 +247,19 @@ export function App() {
           </>
         )}
       </header>
+      {signedIn && (
+        <dialog ref={signOutDialog} className="table-dialog" aria-labelledby={signOutTitle} aria-describedby={signOutWarning}
+          onCancel={(event) => { if (signingOut === 'confirming') event.preventDefault(); }}>
+          <div className="dialog-head"><h2 id={signOutTitle}>Sign out during a hand?</h2></div>
+          <p id={signOutWarning}>The hand will continue after you sign out. If you miss a turn, the table will check or fold for you. Two missed turns in a row mark you Away.</p>
+          <div className="button-row">
+            <button type="button" className="button primary" disabled={signingOut === 'confirming'}
+              onClick={() => { play('click'); signOutDialog.current?.close(); }}>Stay signed in</button>
+            <button type="button" className="button danger" disabled={signingOut === 'confirming'}
+              onClick={() => { play('click'); void signOut(true); }}>Sign out anyway</button>
+          </div>
+        </dialog>
+      )}
       <main ref={main} tabIndex={-1}>
         <InstanceName.Provider value={branding.name}>
           {message && <p className="notice" role="alert">{message} <button type="button" className="link-button" onClick={() => setNotice('')}>Dismiss</button></p>}
@@ -260,6 +271,8 @@ export function App() {
             : route.name === 'history' ? <HistoryIndex navigate={navigate} />
             : route.name === 'history-table' ? <History key={route.tableId} tableId={route.tableId} navigate={navigate} />
             : route.name === 'table' ? <Table key={route.tableId} tableId={route.tableId} user={user} navigate={navigate} onSignedOut={lostSession}
+              onSignOut={() => void signOut()} signingOut={signingOut !== null}
+              openLobby={() => navigate('/', undefined, route.tableId)}
               autoOpenMaster={manageIntent === route.tableId} />
             : <Home navigate={navigate} />}
         </InstanceName.Provider>
@@ -368,30 +381,25 @@ function Join({ tableId, inviteToken, navigate, onSignedOut }: {
   };
 
   useEffect(() => {
-    if (phase !== undefined && phase !== 'waiting') return;
+    if (phase !== undefined) return;
     let active = true;
-    let timer: number | undefined;
     const check = async () => {
       try {
         const next = await api<EntryStatus>(statusPath);
         if (!active) return;
-        if (next.status === 'seated') return navigate(tablePath);
+        if (next.status === 'seated' || next.status === 'waiting') return navigate(tablePath);
         setError('');
         setStatus(next);
-        if (phase === 'waiting' && next.status === 'waiting') timer = window.setTimeout(check, 2000);
       } catch (e) {
         if (!active) return;
         if (e instanceof ApiError && e.status === 401) return onSignedOut('signed-out');
         if (e instanceof ApiError && e.code === 'not-member') return onSignedOut('not-member');
-        setError('Could not reach the table server. Retrying…');
-        timer = window.setTimeout(check, 2000);
+        setError('Could not reach the table server. Try refreshing the page.');
       }
     };
-    if (phase === 'waiting') timer = window.setTimeout(check, 2000);
-    else void check(); // A bare link can resume a request or enter an already approved seat.
+    void check();
     return () => {
       active = false;
-      clearTimeout(timer);
     };
   }, [phase, statusPath, tablePath, navigate, onSignedOut]);
 
@@ -403,7 +411,7 @@ function Join({ tableId, inviteToken, navigate, onSignedOut }: {
       const next = await api<EntryStatus>(`/api/tables/${tableId}/join`, { token });
       if (!mounted.current) return;
       clearInvite();
-      if (next.status === 'seated') navigate(tablePath);
+      if (next.status === 'seated' || next.status === 'waiting') navigate(tablePath);
       else setStatus(next);
     } catch (e) {
       if (!mounted.current) return;
@@ -428,17 +436,10 @@ function Join({ tableId, inviteToken, navigate, onSignedOut }: {
       {phase === undefined && !error && <p className="status-line" role="status">Checking your entry request…</p>}
       {canRequest && (
         <>
-          {!error && <p>The Table master approves buy-ins between hands. You will see the table once you are seated.</p>}
+          {!error && <p>Request a seat and watch the table while the Table master reviews your buy-in. Anyone approved during a hand joins the next deal.</p>}
           <button type="button" className="button primary" disabled={sending} onClick={() => void request()}>
             {sending ? 'Sending request…' : error ? 'Try again' : 'Buy in'}
           </button>
-        </>
-      )}
-      {status?.status === 'waiting' && (
-        <>
-          <p className="status-line" role="status">Buy-in request sent. Waiting for the Table master to approve it between hands.</p>
-          {typeof status.remaining === 'number' && status.remaining > 0 &&
-            <p className="hint">{status.remaining} of the current players still need to finish this dealer rotation before your entry.</p>}
         </>
       )}
       {status?.status === 'declined' && (
@@ -456,24 +457,53 @@ function Join({ tableId, inviteToken, navigate, onSignedOut }: {
 
 const STATUS: Record<string, string> = { connecting: 'Connecting…', live: 'Live', reconnecting: 'Reconnecting…' };
 
-function Table({ tableId, user, navigate, onSignedOut, autoOpenMaster }: {
+function Table({ tableId, user, navigate, openLobby, onSignedOut, autoOpenMaster, onSignOut, signingOut }: {
   tableId: string;
   user: User;
   navigate: (path: string) => void;
+  openLobby: () => void;
   onSignedOut: (state: 'signed-out' | 'not-member') => void;
   /** A bot-managed link: the table master dialog opens for the host once the snapshot arrives. */
   autoOpenMaster: boolean;
+  onSignOut: () => void;
+  signingOut: boolean;
 }) {
   const { snapshot, connection, error, clockOffset, busy, send } = useTableSocket(tableId);
+  const masterDialog = useRef<HTMLDialogElement>(null);
+  const inviteDialog = useRef<HTMLDialogElement>(null);
+  const lobbyDialog = useRef<HTMLDialogElement>(null);
+  const lobbyTitle = useId();
+  const lobbyDescription = useId();
+  const historyDrawer = useId();
+  const historyLink = useRef<HTMLAnchorElement>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const [masterSection, setMasterSection] = useState<HostSection>('players');
+  const invite = useHostInvite(tableId, snapshot?.botPosts ?? false);
+  const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
+  const [displayEdit, setDisplayEdit] = useState<{ unit: AmountDisplay; saving: boolean; blinds?: boolean } | null>(null);
+  const displayTrigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!displayEdit?.saving || busy) return;
+    if (snapshot?.displayConfigured && snapshot.settings.displayUnit === displayEdit.unit) setDisplayEdit(null);
+    else if (error) setDisplayEdit({ ...displayEdit, saving: false });
+  }, [displayEdit, busy, snapshot?.displayConfigured, snapshot?.settings.displayUnit, error]);
+  useLayoutEffect(() => {
+    if (displayEdit) return;
+    const dialog = masterDialog.current;
+    if (dialog?.open) (displayTrigger.current ?? dialog.querySelector<HTMLElement>('.host-nav [aria-pressed="true"]'))?.focus();
+    displayTrigger.current = null;
+  }, [displayEdit]);
   useEffect(() => {
     if (connection === 'signed-out' || connection === 'not-member') onSignedOut(connection);
-  }, [connection, onSignedOut]);
+    if (connection === 'spectating-ended') navigate(`/join/${tableId}`);
+  }, [connection, onSignedOut, navigate, tableId]);
   // Consume the bot-managed intent once the signed-in host sees the snapshot (non-hosts never receive controls).
   useEffect(() => {
     if (autoOpenMaster && snapshot) sessionStorage.removeItem(PENDING_MASTER);
   }, [autoOpenMaster, snapshot]);
 
-  if (connection === 'left' || (snapshot && snapshot.you.seat === 0)) {
+  if (connection === 'spectating-ended') return <p role="status">Checking your entry request…</p>;
+  if (connection === 'left' || (snapshot && snapshot.you.seat === 0 && !snapshot.you.spectating)) {
     return (
       <section className="panel">
         <h2>You left the table</h2>
@@ -496,50 +526,288 @@ function Table({ tableId, user, navigate, onSignedOut, autoOpenMaster }: {
   if (!snapshot) return <p className="status-line" role="status">Connecting to the table…</p>;
   const host = snapshot.hostId === user.id && !snapshot.closed;
   const disabled = connection !== 'live' || busy;
-  const denominations = { ...DEFAULT_CHIP_DENOMINATIONS, ...snapshot.settings.denominations };
+  const firstDisplay = host && !snapshot.displayConfigured;
+  const choosingBlinds = firstDisplay && displayEdit?.blinds;
+  const editingDisplay = firstDisplay || displayEdit !== null;
+  const displayUnit = displayEdit?.unit;
+  const savingDisplay = displayEdit?.saving ?? false;
+  const canSaveDisplay = !disabled && !snapshot.hand && !savingDisplay && displayUnit !== undefined
+    && (firstDisplay || displayUnit !== snapshot.settings.displayUnit);
+  const defaultSection = snapshot.entryRequests.length || (!snapshot.hand && !snapshot.game.running) ? 'players' : 'game';
+  const openPlayers = () => {
+    setMasterSection('players');
+    masterDialog.current?.showModal();
+  };
+  const editStack = (userId: string) => {
+    setSelectedPlayerId(userId);
+    openPlayers();
+  };
+  const closeHistory = () => {
+    setShowHistory(false);
+    historyLink.current?.focus({ preventScroll: true });
+  };
+  const liveGame = !snapshot.closed && (snapshot.hand !== null || snapshot.game.running);
+  const hostMayChange = host && snapshot.seats.some((seat) => seat?.connected && seat.userId !== user.id);
+  const firstDeal = host && snapshot.game.handNo === 0 && !snapshot.game.running;
+  const betting = snapshot.hand !== null && snapshot.you.options !== null && !snapshot.game.paused;
+  const gameControls = <GameControls snapshot={snapshot} disabled={disabled} send={send} />;
+  let setup: ReactNode;
+  if (firstDeal) {
+    let funded = 0;
+    let seated = 0;
+    for (const seat of snapshot.seats) {
+      if (!seat) continue;
+      seated += 1;
+      if (seat.stack > 0 && !seat.away) funded += 1;
+    }
+    const pending = snapshot.entryRequests.length;
+    const needsChips = !snapshot.seats[snapshot.you.seat - 1]?.stack;
+    if (firstDisplay) setup = <button type="button" className="button primary" onClick={openPlayers}>Choose Chips or Money</button>;
+    else if (pending) setup = <button type="button" className="button primary" onClick={openPlayers}>Review {pending} pending {pending === 1 ? 'buy-in' : 'buy-ins'}</button>;
+    else if (needsChips) setup = <button type="button" className="button primary" onClick={openPlayers}>Fund your seat</button>;
+    else if (funded >= 2) setup = <button type="button" className="button primary" disabled={disabled} onClick={() => send({ type: 'start' })}>Start game</button>;
+    else if (seated < 2) setup = <button type="button" className="button primary" onClick={() => inviteDialog.current?.showModal()}>Invite players</button>;
+    else setup = <button type="button" className="button primary" onClick={openPlayers}>Review player stacks</button>;
+  }
   return (
     <>
       {connection === 'reconnecting' && <p className="notice" role="status">Connection lost. Reconnecting… Your seat is kept.</p>}
       {error && <p className="notice" role="alert">{error}</p>}
-      <TableView snapshot={snapshot} status={STATUS[connection] ?? ''} clockOffset={clockOffset} tools={(
+      <dialog ref={lobbyDialog} className="table-dialog" aria-labelledby={lobbyTitle} aria-describedby={lobbyDescription}>
+        <div className="dialog-head"><h2 id={lobbyTitle}>Go to the lobby?</h2></div>
+        <p id={lobbyDescription}>Your seat is kept.{liveGame && ' The game can continue while you’re away, and you could miss a turn.'}
+          {hostMayChange && ' Table master may pass to another player if you stay away.'}</p>
+        <div className="button-row">
+          <button type="button" className="button primary" onClick={() => { play('click'); lobbyDialog.current?.close(); }}>Stay at table</button>
+          <button type="button" className="button" onClick={() => { play('click'); openLobby(); }}>Go to lobby</button>
+        </div>
+      </dialog>
+      <TableView snapshot={snapshot} status={STATUS[connection] ?? ''} clockOffset={clockOffset} setup={setup}
+        bettingControls={betting ? gameControls : undefined}
+        historyDrawer={showHistory && (
+          <aside id={historyDrawer} className="table-history-drawer" aria-label="Table history" onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              closeHistory();
+            }
+          }}>
+            <div className="drawer-head">
+              <h2>Table history</h2>
+              <button type="button" className="tool-button" autoFocus onClick={closeHistory}>Back to table</button>
+            </div>
+            <History key={snapshot.hostId} tableId={tableId} tableSettings={snapshot.settings}
+              revision={snapshot.hand && !snapshot.game.paused ? `hand:${snapshot.hand.id}` : `table:${snapshot.version}`} />
+          </aside>
+        )}
+        customize={!disabled && !snapshot.closed && snapshot.you.seat > 0 ? send : undefined}
+        onEditStack={host ? editStack : undefined} tools={(
         <>
           {host && (
             <>
-              <TableDialog label="Invite" title="Invite players">
-                <HostInvite tableId={tableId} botPosts={snapshot.botPosts} />
+              <TableDialog label="Invite" title="Invite players" dialogRef={inviteDialog}>
+                {masterSection !== 'invite' && invite}
               </TableDialog>
-              <TableDialog label="Table master" title="Table master" autoOpen={autoOpenMaster}>
+              <TableDialog label="Table master" title={choosingBlinds ? 'Set blinds' : firstDisplay ? 'Choose table units' : displayEdit ? 'Table display' : 'Table master'}
+                autoOpen={autoOpenMaster || firstDisplay} dialogRef={masterDialog} protectedEdit={editingDisplay}
+                badge={snapshot.entryRequests.length} onOpen={() => setMasterSection(defaultSection)} onClose={() => {
+                  setSelectedPlayerId(null);
+                  if (masterSection === 'invite') setMasterSection(defaultSection);
+                }}>
                 {connection === 'reconnecting' && <p className="notice" role="status">Connection lost. Reconnecting…</p>}
                 {error && <p className="notice" role="alert">{error}</p>}
-                <HostControls snapshot={snapshot} disabled={disabled} send={send} />
+                {!firstDisplay && <div hidden={editingDisplay}>
+                  <HostControls snapshot={snapshot} disabled={disabled} send={send} selectedPlayerId={selectedPlayerId}
+                    section={masterSection} onSectionChange={setMasterSection} invite={invite} onEditDisplay={(button) => {
+                      displayTrigger.current = button;
+                      setDisplayEdit({ unit: snapshot.settings.displayUnit, saving: false });
+                    }} />
+                </div>}
+                {choosingBlinds ? <BlindSetup settings={snapshot.settings} unit={displayEdit.unit}
+                  disabled={disabled || savingDisplay} saving={savingDisplay}
+                  back={() => setDisplayEdit({ unit: displayEdit.unit, saving: false })}
+                  save={(settings) => {
+                    setDisplayEdit({ ...displayEdit, saving: true });
+                    send({ type: 'settings', settings });
+                  }} /> : editingDisplay && <form onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!canSaveDisplay) return;
+                  if (firstDisplay) {
+                    setDisplayEdit({ unit: displayUnit, saving: false, blinds: true });
+                    return;
+                  }
+                  setDisplayEdit({ unit: displayUnit, saving: true });
+                  send({ type: 'settings', settings: { displayUnit } });
+                }}>
+                  <p>{firstDisplay
+                    ? 'Choose one unit for everyone at the table. Next, set the small and big blinds. Money shows stack value, not a payment.'
+                    : 'This changes how everyone sees amounts. It doesn’t change stacks, recorded cash, or play.'}</p>
+                  <fieldset className="display-unit" disabled={savingDisplay}>
+                    <legend>Show amounts as</legend>
+                    <div className="unit-options">
+                      <label><input type="radio" name="table-display" value="chips" autoFocus={firstDisplay && displayUnit === 'chips'}
+                        checked={displayUnit === 'chips'} onChange={() => setDisplayEdit({ unit: 'chips', saving: false })} /> <span>Chips</span></label>
+                      <label><input type="radio" name="table-display" value="currency" autoFocus={firstDisplay && displayUnit === 'currency'}
+                        checked={displayUnit === 'currency'} onChange={() => setDisplayEdit({ unit: 'currency', saving: false })} />
+                        <span>Money ({snapshot.settings.currency})</span></label>
+                    </div>
+                  </fieldset>
+                  {snapshot.hand && <p role="status">You can save between hands.</p>}
+                  <div className="button-row">
+                    <button type="submit" className="button primary" disabled={!canSaveDisplay}>
+                      {firstDisplay ? 'Next' : savingDisplay ? 'Saving…' : 'Save'}
+                    </button>
+                    <button type="button" className="button" disabled={savingDisplay} onClick={() => {
+                      setDisplayEdit(null);
+                      if (firstDisplay) masterDialog.current?.close();
+                    }}>Cancel</button>
+                  </div>
+                </form>}
               </TableDialog>
             </>
           )}
-          <a className="tool-button" href={`/history/${tableId}`} aria-label="Ledger and hand history"
-            onClick={(e) => { e.preventDefault(); navigate(`/history/${tableId}`); }}>History</a>
+          <a className="tool-button" href="/" aria-label="Back to your tables" onClick={(event) => {
+            event.preventDefault();
+            if (liveGame || hostMayChange) lobbyDialog.current?.showModal();
+            else openLobby();
+          }}>Lobby</a>
+          {!snapshot.you.spectating && (
+            <a ref={historyLink} className="tool-button" href={`/history/${tableId}`} aria-label="Ledger and hand history"
+              aria-expanded={showHistory} aria-controls={showHistory ? historyDrawer : undefined} onClick={(event) => {
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                setShowHistory(!showHistory);
+              }}>History</a>
+          )}
+          <span className="hud-account">
+            <Avatar name={user.name} src={user.avatar} />
+            <span className="hud-account-name">{user.name}</span>
+            <button type="button" className="link-button" aria-disabled={signingOut}
+              onClick={onSignOut}>Sign out</button>
+          </span>
         </>
+      )} reveal={snapshot.you.revealUntil !== null && snapshot.last && (
+        <RevealControls key={snapshot.last.id} handId={snapshot.last.id} until={snapshot.you.revealUntil}
+          clockOffset={clockOffset} disabled={disabled} send={send} />
       )}>
-        <GameControls snapshot={snapshot} disabled={disabled} send={send} />
+        {snapshot.you.spectating && (
+          <p className="waiting-buyin" role="status">Buy-in request sent. You’re spectating while the Table master reviews it.</p>
+        )}
+        {!snapshot.you.spectating && snapshot.hand && !snapshot.seats[snapshot.you.seat - 1]?.hand && (
+          <p className="waiting-buyin" role="status">{snapshot.seats[snapshot.you.seat - 1]?.stack
+            ? 'You’re seated. You can play on the next deal.'
+            : 'You’re out of chips. The Table master can issue a new stack.'}</p>
+        )}
+        {!betting && gameControls}
         {host && <DealControls snapshot={snapshot} disabled={disabled} send={send} />}
       </TableView>
-      <ChipLegend denominations={denominations} />
     </>
   );
 }
 
-function TableDialog({ label, title, children, autoOpen }: { label: string; title: string; children: ReactNode; autoOpen?: boolean }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+function BlindSetup({ settings, unit, disabled, saving, back, save }: {
+  settings: Settings; unit: AmountDisplay; disabled: boolean; saving: boolean;
+  back: () => void; save: (settings: Partial<Settings>) => void;
+}) {
+  const [small, setSmall] = useState('');
+  const [big, setBig] = useState('');
+  const money = unit === 'currency';
+  const amounts = stackAmounts({ displayUnit: unit, currency: settings.currency, chipValueMinor: 1 });
+  const label = money ? amounts.unit : 'chips';
+  const smallAmount = amounts.chips(small);
+  const bigAmount = amounts.chips(big);
+  // Keep whole-unit tables at their existing price. Fractional blinds need exact minor-unit chips.
+  const rate = money ? settings.chipValueMinor : 1;
+  const fractional = smallAmount % rate > 0 || bigAmount % rate > 0;
+  const smallBlind = fractional ? smallAmount : smallAmount / rate;
+  const bigBlind = fractional ? bigAmount : bigAmount / rate;
+  const valid = Number.isSafeInteger(smallBlind) && Number.isSafeInteger(bigBlind)
+    && smallBlind >= 1 && smallBlind <= bigBlind && bigBlind <= MAX_CHIPS;
+  const startingChips = Math.max(bigBlind, fractional ? settings.startingChips * rate : settings.startingChips);
+  return (
+    <form onSubmit={(event) => {
+      event.preventDefault();
+      if (disabled || !valid) return;
+      save({ displayUnit: unit, smallBlind, bigBlind, startingChips, ...(fractional && { chipValueMinor: 1 }) });
+    }}>
+      <p>Set the forced bets for each hand before funding seats or approving players.</p>
+      <div className="host-fields">
+        <div className="host-field">
+          <label htmlFor="setup-small">Small blind ({label})</label>
+          <input id="setup-small" type="number" inputMode={amounts.inputMode} min={amounts.step} step={amounts.step}
+            autoFocus required disabled={disabled} value={small} onChange={(event) => setSmall(event.currentTarget.value)} />
+        </div>
+        <div className="host-field">
+          <label htmlFor="setup-big">Big blind ({label})</label>
+          <input id="setup-big" type="number" inputMode={amounts.inputMode} min={amounts.step} step={amounts.step}
+            required disabled={disabled} value={big} onChange={(event) => setBig(event.currentTarget.value)} />
+        </div>
+      </div>
+      <p className="hint" role="status">
+        {small && big && !valid ? smallBlind > bigBlind ? 'The big blind must be at least the small blind.'
+          : `Enter positive blinds in steps of ${amounts.step}, up to ${MAX_CHIPS.toLocaleString()} chips.`
+          : money ? `Chip value: ${formatMinor(fractional ? 1 : rate, settings.currency)}. You can change the blinds later in Settings.`
+            : 'Use whole chips. You can change the blinds later in Settings.'}
+      </p>
+      <div className="button-row">
+        <button type="submit" className="button primary" disabled={disabled || !valid}>{saving ? 'Saving…' : 'Save blinds'}</button>
+        <button type="button" className="button" disabled={saving} onClick={back}>Back</button>
+      </div>
+    </form>
+  );
+}
+
+function RevealControls({ handId, until, clockOffset, disabled, send }: {
+  handId: number; until: number; clockOffset: RefObject<number>; disabled: boolean; send: (command: Command) => void;
+}) {
+  const [now, setNow] = useState(() => Date.now() + clockOffset.current);
+  const total = useRef<number | null>(null);
+  if (total.current === null) total.current = Math.max(1, until - (Date.now() + clockOffset.current));
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now() + clockOffset.current), 200);
+    return () => clearInterval(timer);
+  }, [clockOffset]);
+  const remaining = Math.max(0, until - now);
+  const seconds = Math.ceil(remaining / 1000);
+  if (seconds <= 0) return null;
+  const percent = Math.max(0, Math.min(100, (remaining / total.current) * 100));
+  return (
+    <section className="reveal-controls" aria-label="Winning hand visibility">
+      <strong>You won the hand</strong>
+      <p className="hint">Show your cards to everyone, or keep them private.</p>
+      <div className="decision-meter" aria-hidden="true"><span style={{ width: `${percent}%` }} /></div>
+      <p className="decision-default">Cards stay private if you don’t choose. <span role="timer">{seconds}s</span></p>
+      <div className="button-row">
+        <button type="button" className="button primary" disabled={disabled}
+          onClick={() => send({ type: 'reveal', handId, show: true })}>Show my cards</button>
+        <button type="button" className="button" disabled={disabled}
+          onClick={() => send({ type: 'reveal', handId, show: false })}>Keep them private</button>
+      </div>
+    </section>
+  );
+}
+
+function TableDialog({ label, title, children, autoOpen, dialogRef, badge = 0, onOpen, onClose, protectedEdit = false }: {
+  label: string; title: string; children: ReactNode; autoOpen?: boolean; protectedEdit?: boolean;
+  dialogRef?: RefObject<HTMLDialogElement | null>; badge?: number; onOpen?: () => void; onClose?: () => void;
+}) {
+  const localDialog = useRef<HTMLDialogElement>(null);
+  const dialog = dialogRef ?? localDialog;
   const titleId = useId();
   useEffect(() => {
     if (autoOpen && !dialog.current?.open) dialog.current?.showModal();
-  }, [autoOpen]);
+  }, [autoOpen, dialog]);
   return (
     <>
-      <button type="button" className="tool-button" aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>{label}</button>
-      <dialog ref={dialog} className="table-dialog" aria-labelledby={titleId}>
+      <button type="button" className="tool-button" aria-label={label} aria-haspopup="dialog"
+        aria-description={badge ? `${badge} pending buy-in ${badge === 1 ? 'request' : 'requests'}` : undefined}
+        onClick={() => { onOpen?.(); dialog.current?.showModal(); }}>
+        {label}{badge > 0 && <span className="entry-count" aria-hidden="true">{badge}</span>}
+      </button>
+      <dialog ref={dialog} className="table-dialog" closedby={protectedEdit ? 'none' : 'any'} aria-labelledby={titleId}
+        onCancel={(event) => { if (protectedEdit) event.preventDefault(); }} onClose={onClose}>
         <div className="dialog-head">
           <h2 id={titleId}>{title}</h2>
-          <button type="button" className="tool-button" onClick={() => dialog.current?.close()}>Done</button>
+          {!protectedEdit && <button type="button" className="tool-button" onClick={() => dialog.current?.close()}>Done</button>}
         </div>
         {children}
       </dialog>
@@ -547,11 +815,22 @@ function TableDialog({ label, title, children, autoOpen }: { label: string; titl
   );
 }
 
-function HostInvite({ tableId, botPosts }: { tableId: string; botPosts: boolean }) {
+/** Both entry points share the link and any in-flight replacement, even when the dialog changes. */
+function useHostInvite(tableId: string, botPosts: boolean) {
   const [link, setLink] = useState(() => localStorage.getItem(inviteKey(tableId)) ?? '');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const token = link.split('#')[1];
+
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key !== inviteKey(tableId) && event.key !== null) return;
+      setLink(localStorage.getItem(inviteKey(tableId)) ?? '');
+      setMessage('');
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, [tableId]);
 
   const copy = async () => {
     try {
@@ -583,7 +862,7 @@ function HostInvite({ tableId, botPosts }: { tableId: string; botPosts: boolean 
           <button type="button" className="button primary" onClick={copy}>Copy link</button>
         </div>
       ) : <p>Invite links are shown only once, on the device that created them. Replace the link to get a new one.</p>}
-      <p className="hint">Anyone in the community with this link can take a free seat. Replacing it keeps everyone already seated.</p>
+      <p className="hint">Community members with this link can request a seat and spectate. Replacing it preserves current seats and requests.</p>
       <button type="button" className="button" onClick={rotate} disabled={busy}>Replace invite link</button>
       <p className="status-line" role="status">{message}</p>
       {botPosts && token && <BotPost key={token} tableId={tableId} type="invite" token={token} />}

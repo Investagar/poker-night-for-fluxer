@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import type { Ack, Command, LedgerView } from '../server/protocol.ts';
 import { CHANNEL_ID } from './fake-fluxer.ts';
-import { admitGuest, harness, request, signIn } from './helpers.ts';
+import { admitGuest, configureTable, harness, request, signIn } from './helpers.ts';
 
 const terms = { smallBlind: 5, bigBlind: 10, startingChips: 1000, turnSeconds: 30, buyInMinor: 2000, currency: 'USD' };
 const buy: Command = { type: 'buyin', userId: '1002', amountMinor: 2000, chips: 1000, currency: 'USD' };
@@ -11,10 +11,11 @@ const payout: Command = { type: 'cashout', userId: '1002', amountMinor: 2300, ch
 const code = (ack: Ack) => ack.ok ? 'ok' : ack.code;
 
 test('settlements and failed retries are durable, private, and independent of chip counts', async (t) => {
-  let h = await harness();
+  let h = await harness({ dealer: () => 1 });
   t.after(() => h.close());
   const [host, guest, outsider] = await Promise.all(['1001', '1002', '1003'].map((id) => signIn(h, id)));
   const { tableId, invite } = (await request(h, 'POST', '/api/tables', host)).json();
+  configureTable(h, tableId);
   const path = `/api/tables/${tableId}`;
   const history = `/api/history/${tableId}`;
   // Approval seats the guest and records the buy-in in the same command.
@@ -27,7 +28,6 @@ test('settlements and failed retries are durable, private, and independent of ch
   assert.equal(code(run('1002', 'guest-cashout', payout)), 'host-only');
   assert.equal(code(run('1001', 'cashout-wrong-stack', { ...payout, chips: 999 })), 'stale-cashout');
   assert.equal(code(run('1001', 'cashout-fraction', { ...payout, amountMinor: 2300.5 })), 'bad-command');
-  assert.equal(code(run('1001', 'close-unsettled', { type: 'close' })), 'unsettled-stacks');
   const paid = run('1001', 'cashout-guest-1', payout);
   assert.equal(code(paid), 'ok');
   assert.equal(h.play.view(tableId, '1002', new Set()).seats[1]?.stack, 0);
@@ -60,21 +60,25 @@ test('settlements and failed retries are durable, private, and independent of ch
   assert.equal(code(run('1002', 'leave-guest-1', { type: 'leave' })), 'ok');
   assert.equal((await request(h, 'GET', path, guest)).statusCode, 404);
   assert.equal((await view(guest)).entries.length, 4, 'leaving preserves access to your ledger');
-  assert.equal(code(run('1001', 'cashout-host-1', { ...payout, userId: '1001', amountMinor: 0 })), 'ok');
-  assert.equal(code(run('1001', 'close-settled', { type: 'close' })), 'ok');
+  assert.equal(code(run('1001', 'close-with-stack', { type: 'close' })), 'ok');
   assert.equal((await view(guest)).closed, true);
+  const archived = await view(host);
+  assert.deepEqual(archived.outstanding, [{ userId: '1001', name: 'Player 1', stack: 1000 }]);
+  assert.deepEqual((await view(guest)).outstanding, []);
+  assert.equal(archived.entries.filter((entry) => entry.kind === 'cash-out').length, 2, 'closing never invents a payout');
   assert.equal((await request(h, 'GET', '/api/history', guest)).json().tables[0].id, tableId);
 });
 
 test('only the host can post; invites and aggregates come from committed rows, and bot failures do not stop play', async (t) => {
-  const h = await harness({ env: { FLUXER_CHANNEL_ID: CHANNEL_ID } });
+  const h = await harness({ env: { FLUXER_CHANNEL_ID: CHANNEL_ID }, dealer: () => 1 });
   t.after(() => h.close());
   const [host, guest] = await Promise.all(['1001', '1002'].map((id) => signIn(h, id)));
   const { tableId, invite } = (await request(h, 'POST', '/api/tables', host)).json();
+  configureTable(h, tableId);
   const path = `/api/tables/${tableId}`;
   await admitGuest(h, tableId, '1002', guest, invite, { chips: terms.startingChips, amountMinor: terms.buyInMinor, currency: terms.currency });
   const route = `${path}/notifications`;
-  // Direct messages carry entry notices; this test is about what reaches the community channel.
+  // Only manually requested posts reach the community channel.
   const posts = () => h.fake.messages.filter((entry) => entry.channelId === CHANNEL_ID);
   const posting = { type: 'invite', id: 'post-invite-1', token: invite };
   assert.equal((await request(h, 'POST', route, guest, posting)).statusCode, 403);
@@ -108,7 +112,7 @@ test('only the host can post; invites and aggregates come from committed rows, a
   assert.equal((await request(h, 'POST', route, host, summary)).json().status, 'unconfirmed');
   assert.equal((await request(h, 'POST', route, host, summary)).json().status, 'unconfirmed');
   assert.equal(posts().length, 1);
-  assert.equal(code(h.play.command('1001', tableId, 'start-test-1', { type: 'start', dealer: 1 })), 'ok');
+  assert.equal(code(h.play.command('1001', tableId, 'start-test-1', { type: 'start' })), 'ok');
   const hand = h.play.view(tableId, '1001', new Set()).hand!;
   assert.equal(code(h.play.command('1001', tableId, 'fold-test-1', { type: 'act', action: 'fold', handId: hand.id, turn: hand.turn })), 'ok');
   const history = (await request(h, 'GET', `/api/history/${tableId}`, guest)).json<LedgerView>();
@@ -133,11 +137,33 @@ test('only the host can post; invites and aggregates come from committed rows, a
   assert.ifError(h.fake.postError);
 });
 
+test('a fully voided ledger rejects a summary without consuming the post ID', async (t) => {
+  const h = await harness({ env: { FLUXER_CHANNEL_ID: CHANNEL_ID } });
+  t.after(() => h.close());
+  const host = await signIn(h, '1001');
+  const { tableId } = (await request(h, 'POST', '/api/tables', host)).json();
+  configureTable(h, tableId);
+  const issue = { ...buy, userId: '1001' };
+  assert.equal(code(h.play.command('1001', tableId, 'issue-first', issue)), 'ok');
+  const history = (await request(h, 'GET', `/api/history/${tableId}`, host)).json<LedgerView>();
+  assert.equal(code(h.play.command('1001', tableId, 'void-first', {
+    type: 'correct-ledger', entryId: history.entries[0].id, chips: 0, amountMinor: 0, reason: 'Wrong seat',
+  })), 'ok');
+  const post = () => request(h, 'POST', `/api/tables/${tableId}/notifications`, host, { type: 'settlement', id: 'summary-1' });
+  const empty = await post();
+  assert.equal(empty.statusCode, 409);
+  assert.equal(empty.json().code, 'no-settlements');
+  assert.equal(code(h.play.command('1001', tableId, 'issue-again', issue)), 'ok');
+  assert.equal((await post()).json().status, 'sent');
+  assert.match(h.fake.messages.at(-1)!.content, /in 2000, out 0, net -2000/);
+});
+
 test('corrections keep original receipts, repair unused chips, and never rewrite played stacks', async (t) => {
-  let h = await harness({ env: { FLUXER_CHANNEL_ID: CHANNEL_ID } });
+  let h = await harness({ env: { FLUXER_CHANNEL_ID: CHANNEL_ID }, dealer: () => 1 });
   t.after(() => h.close());
   const [host, guest, other] = await Promise.all(['1001', '1002', '1003'].map((id) => signIn(h, id)));
   const { tableId, invite } = (await request(h, 'POST', '/api/tables', host)).json();
+  configureTable(h, tableId);
   const path = `/api/tables/${tableId}`;
   const historyPath = `/api/history/${tableId}`;
   for (const [i, cookie] of [guest, other].entries()) {
@@ -177,7 +203,7 @@ test('corrections keep original receipts, repair unused chips, and never rewrite
 
   const notifications = `${path}/notifications`;
   const post = (id: string) => request(h, 'POST', notifications, host, { id, type: 'settlement' });
-  assert.equal(code(run('start-private-hand', { type: 'start', dealer: 1 })), 'ok');
+  assert.equal(code(run('start-private-hand', { type: 'start' })), 'ok');
   assert.equal(code(run('in-hand-correction', correct(guestRows[0].id, 800, 1600, 'Receipt typo'))), 'hand-in-progress');
   assert.equal(code(run('stop-private-hand', { type: 'stop' })), 'ok');
   const hand = view().hand!;
