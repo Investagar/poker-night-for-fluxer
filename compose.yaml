@@ -1,6 +1,9 @@
 services:
   pokerbot:
-    build: .
+    build:
+      context: .
+      labels:
+        org.opencontainers.image.revision: "${POKERBOT_REVISION:-local}"
     init: true
     restart: unless-stopped
     env_file: ${POKERBOT_ENV_FILE:-.env}
