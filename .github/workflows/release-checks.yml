@@ -47,6 +47,8 @@ jobs:
     name: Linux container smoke and image scan
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      POKERBOT_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,6 +72,8 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP" trivy
 
           image_id=$(<"$RUNNER_TEMP/$TESTED_IMAGE_ID_FILE")
+          revision=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image_id")
+          [[ "$revision" == "$POKERBOT_REVISION" ]] || { echo "incorrect image revision" >&2; exit 1; }
           docker image tag "$image_id" pokerbot:release-check
           report="$RUNNER_TEMP/runtime-scan.json"
           "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --list-all-pkgs \
@@ -125,7 +129,7 @@ jobs:
           docker load --input "$artifact/tested-image.tar.gz"
           docker image inspect "$image_id" >/dev/null
           printf 'id=%s\n' "$image_id" >> "$GITHUB_OUTPUT"
-      - name: Push the full commit SHA tag to GHCR
+      - name: Push the commit tag and update main on branch pushes
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE_ID: ${{ steps.image.outputs.id }}
@@ -139,8 +143,17 @@ jobs:
           echo "$push_output"
           digest=$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' <<<"$push_output" | tail -n1)
           [[ -n "$digest" ]] || { echo "could not read the pushed digest" >&2; exit 1; }
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            docker tag "$IMAGE_ID" "$IMAGE:main"
+            main_output=$(docker push "$IMAGE:main")
+            echo "$main_output"
+            [[ "$main_output" == *"digest: $digest "* ]] || { echo "main and commit digests differ" >&2; exit 1; }
+          fi
           {
             echo "### Published image"
             echo "Tag: \`$ref\`"
+            if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+              echo "Branch tag: \`$IMAGE:main\`"
+            fi
             echo "Deploy by digest: \`$IMAGE@$digest\`"
           } >> "$GITHUB_STEP_SUMMARY"

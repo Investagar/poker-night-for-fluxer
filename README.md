@@ -138,6 +138,8 @@ Use the [operator guide](docs/operator.md#set-up-fluxer-and-the-host) to start a
 
 Every trusted push to `main` or a `v*` release tag publishes the image that passed the smoke test and Trivy scan to GHCR. CI records the immutable digest of that push in the workflow run summary (the `Publish tested image to GHCR` job). Deploy **by digest**, not by tag: a digest pins the exact bytes that were tested and scanned, and a digest can never be re-pointed.
 
+Pushes to `main` also publish the same tested image as `:main`. Automated updaters can read its `org.opencontainers.image.revision` label and verify that `sha-<full commit SHA>` resolves to the same digest before pinning it. Pushes of `v*` tags leave `:main` unchanged.
+
 GHCR creates the package as private on the first successful push. To enable anonymous pulls, open the repository's **Packages** page, select `poker-night-for-fluxer`, then choose **Package settings → Change visibility → Public**.
 
 Find the digest in the workflow run's summary page, then pin it in your deployment. Kubernetes:
@@ -146,7 +148,7 @@ Find the digest in the workflow run's summary page, then pin it in your deployme
 image: ghcr.io/<owner>/<repo>@sha256:digest-from-summary
 ```
 
-Docker Compose — replace the `build:` line in `compose.yaml` with a pinned `image:`:
+For Docker Compose, replace the entire `build:` block in `compose.yaml` with a pinned `image:`.
 
 ```yaml
 services:
