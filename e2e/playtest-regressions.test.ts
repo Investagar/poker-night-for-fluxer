@@ -1293,11 +1293,29 @@ test('a three-player game handles raises, checkdowns, side pots, rebuys, and ada
     if (options.check) await actions(page).getByRole('button', { name: 'Check', exact: true }).click();
     else await actions(page).getByRole('button', { name: /^Call/ }).click();
   };
+  const assertClearBets = async () => {
+    const hits = await guest.evaluate(() => {
+      const overlap = (a: DOMRect, b: DOMRect) => a.width > 0 && b.width > 0 && a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1;
+      const targets = [...document.querySelectorAll('.seat:not(.empty), .seat-cards, .seat-notice, .player-controls.betting, .hole-cards, .turn-state, .table-pot, .community-cards, .board-street, .board-pending')];
+      const found: string[] = [];
+      for (const bet of document.querySelectorAll('.table-bet-stack')) for (const target of targets) {
+        if (overlap(bet.getBoundingClientRect(), target.getBoundingClientRect())) found.push(`${(bet as HTMLElement).dataset.position}->${target.className}`);
+      }
+      return found;
+    });
+    assert.deepEqual(hits, [], 'bet stacks never cover seats, cards, notices, pot, or controls');
+  };
   const raiseTo = async (page: Page, options: NonNullable<Snapshot['you']['options']>, desired: number) => {
     const sizing = options.raise!;
     await actions(page).getByRole('button', { name: /^(Raise|Bet)$/ }).click();
     const input = page.getByRole('spinbutton', { name: /^(Raise to|Bet) / });
     await input.fill(String(Math.max(sizing.min, Math.min(sizing.max, desired))));
+    if (page === guest) {
+      await assertClearBets();
+      await guest.setViewportSize({ width: 320, height: 640 });
+      await assertClearBets();
+      await guest.setViewportSize(mobile);
+    }
     await page.getByRole('button', { name: /^Confirm (raise|bet)/ }).click();
   };
   const allIn = async (page: Page) => {
@@ -1356,16 +1374,7 @@ test('a three-player game handles raises, checkdowns, side pots, rebuys, and ada
         `bet labels space words and amounts: ${labels.join(' | ')}`);
       assert.equal(await guest.locator('.seat:has(.table-bet-stack) .seat-notice').count(), 0,
         'bet seats use one on-felt label instead of a duplicate notice');
-      const hits = await guest.evaluate(() => {
-        const overlap = (a: DOMRect, b: DOMRect) => a.width > 0 && b.width > 0 && a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1;
-        const targets = [...document.querySelectorAll('.seat:not(.empty), .seat-cards, .seat-notice, .player-controls.betting, .hole-cards, .turn-state, .table-pot, .community-cards, .board-street, .board-pending')];
-        const found: string[] = [];
-        for (const bet of document.querySelectorAll('.table-bet-stack')) for (const target of targets) {
-          if (overlap(bet.getBoundingClientRect(), target.getBoundingClientRect())) found.push(`${(bet as HTMLElement).dataset.position}->${target.className}`);
-        }
-        return found;
-      });
-      assert.deepEqual(hits, [], 'bet stacks never cover seats, cards, notices, pot, or controls');
+      await assertClearBets();
       await guest.screenshot({ path: join(artifacts, 'playthrough-preflop-mobile.png') });
     }
   }

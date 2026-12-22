@@ -864,6 +864,24 @@
   .side-pots { font-size: 0.6rem; }
 }
 
+@media (max-width: 480px) {
+  /* Use the open rail above a side seat instead of covering the hand and turn text. */
+  .seats:has(.seat.empty[data-position="4"]) .seat[data-position="3"] .table-bet-stack,
+  .seats:has(.seat.empty[data-position="6"]) .seat[data-position="7"] .table-bet-stack {
+    top: auto;
+    bottom: calc(100% + 12px);
+  }
+}
+
+@media (max-width: 480px) and (max-height: 700px) {
+  .table-arena.hand-active .seats:has(.seat.empty[data-position="1"]) .seat.you .table-bet-stack {
+    left: auto;
+    right: calc(100% + 8px);
+    bottom: 0;
+    translate: 0;
+  }
+}
+
 @media (max-width: 360px) {
   .sound-toggle .sound-icon { display: none; }
 }
