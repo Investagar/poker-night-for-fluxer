@@ -3,22 +3,38 @@ import { join } from 'node:path';
 import { after, afterEach, before, beforeEach, test, type TestContext } from 'node:test';
 import type { Browser, Locator, Page } from 'playwright-core';
 import type { EntryStatus, LedgerView, Snapshot } from '../server/protocol.ts';
-import { activate, artifacts, buyInAndWaitForSeat, chooseTableUnits, launch, openingHand, player, signIn, Stack } from './support.ts';
+import {
+  activate,
+  artifacts,
+  buyInAndWaitForSeat,
+  chooseTableUnits,
+  launch,
+  openingHand,
+  player,
+  signIn,
+  Stack,
+} from './support.ts';
 
 let stack: Stack;
 let browser: Browser;
 const mobile = { width: 390, height: 844 };
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 
-before(async () => { browser = await launch(); });
-after(async () => { await browser?.close(); });
+before(async () => {
+  browser = await launch();
+});
+after(async () => {
+  await browser?.close();
+});
 
 // Table caps and OAuth throttles are real: do not share either across tests.
 beforeEach(async () => {
   stack = new Stack();
   await stack.start();
 });
-afterEach(async () => { await stack?.stop(); });
+afterEach(async () => {
+  await stack?.stop();
+});
 
 async function profile(t: TestContext, id: string, viewport = mobile) {
   const { page, context } = await player(browser, stack, id, viewport);
@@ -39,7 +55,8 @@ async function createTable(host: Page) {
 
 async function fundHost(host: Page, chips?: string) {
   await button(host, 'Table master').click();
-  if (chips !== undefined) await host.getByRole('form', { name: 'Give chips' }).getByLabel('Chips (chip units)').fill(chips);
+  if (chips !== undefined)
+    await host.getByRole('form', { name: 'Give chips' }).getByLabel('Chips (chip units)').fill(chips);
   await host.getByRole('checkbox', { name: 'I confirm this external chip issuance.' }).check();
   await button(host, 'Give chips').click();
   await host.getByText(/Ready to play/).waitFor();
@@ -53,7 +70,14 @@ async function openTableDisplay(host: Page) {
   return host.getByRole('dialog', { name: 'Table display' });
 }
 
-async function approveGuestIn(host: Page, guest: Page, invite: string, unit: 'Chips' | 'Money', stack: string, cash: string) {
+async function approveGuestIn(
+  host: Page,
+  guest: Page,
+  invite: string,
+  unit: 'Chips' | 'Money',
+  stack: string,
+  cash: string,
+) {
   if (unit === 'Money') {
     const dialog = await openTableDisplay(host);
     await dialog.getByRole('radio', { name: /^Money/ }).check();
@@ -81,10 +105,19 @@ async function approveGuestIn(host: Page, guest: Page, invite: string, unit: 'Ch
   await host.keyboard.press('Escape');
 }
 
-type CardBeat = { id: string; seat: string | null; shownSeat: string | null; board: boolean; delay: number; duration: number };
+type CardBeat = {
+  id: string;
+  seat: string | null;
+  shownSeat: string | null;
+  board: boolean;
+  delay: number;
+  duration: number;
+};
 type CardProbe = { beats: CardBeat[]; audio: number[] };
 declare global {
-  interface Window { cardProbe: CardProbe }
+  interface Window {
+    cardProbe: CardProbe;
+  }
 }
 
 async function recordCardMotion(page: Page) {
@@ -97,9 +130,12 @@ async function recordCardMotion(page: Page) {
       if (motion.id.startsWith('poker-') && motion.effect) {
         const timing = motion.effect.getComputedTiming();
         probe.beats.push({
-          id: motion.id, seat: this.closest('[data-seat]')?.getAttribute('data-seat') ?? null,
+          id: motion.id,
+          seat: this.closest('[data-seat]')?.getAttribute('data-seat') ?? null,
           shownSeat: this.closest('[data-shown-seat]')?.getAttribute('data-shown-seat') ?? null,
-          board: this.closest('.community-cards') !== null, delay: timing.delay ?? 0, duration: Number(timing.duration),
+          board: this.closest('.community-cards') !== null,
+          delay: timing.delay ?? 0,
+          duration: Number(timing.duration),
         });
       }
       return motion;
@@ -157,13 +193,16 @@ test('an abandoned invite does not redirect; a waiting player can leave a closed
     await rail.getByRole('listitem').filter({ hasText: player }).getByText('spectating', { exact: true }).waitFor();
   }
   await button(host, 'Table master').click();
-  await host.getByRole('list', { name: 'Pending entry requests' }).getByText(/Player 2 · ready to enter/).waitFor();
+  await host
+    .getByRole('list', { name: 'Pending entry requests' })
+    .getByText(/Player 2 · ready to enter/)
+    .waitFor();
   await button(host, 'Settlement').click();
   await host.getByRole('checkbox', { name: 'I confirm closing the table.' }).check();
   await button(host, 'Close table').click();
   await guest.getByRole('heading', { name: 'This table has closed' }).waitFor();
-  assert.deepEqual(await (await guest.request.get(statusUrl)).json() as EntryStatus, { status: 'closed' });
-  const snapshot = await (await host.request.get(`${stack.origin}/api${tablePath}`)).json() as Snapshot;
+  assert.deepEqual((await (await guest.request.get(statusUrl)).json()) as EntryStatus, { status: 'closed' });
+  const snapshot = (await (await host.request.get(`${stack.origin}/api${tablePath}`)).json()) as Snapshot;
   await otherSpectator.getByRole('heading', { name: 'This table has closed' }).waitFor();
   assert.equal(snapshot.closed, true);
   assert.deepEqual(snapshot.entryRequests, []);
@@ -174,7 +213,11 @@ test('an abandoned invite does not redirect; a waiting player can leave a closed
 
   await newcomer.goto(stack.origin);
   await signIn(newcomer);
-  assert.deepEqual(await (await newcomer.request.get(statusUrl)).json(), { status: 'none' }, 'closing a private table does not disclose it to other members');
+  assert.deepEqual(
+    await (await newcomer.request.get(statusUrl)).json(),
+    { status: 'none' },
+    'closing a private table does not disclose it to other members',
+  );
 });
 
 test('a late spectator is approved on the live table and an uncontested winner chooses what others see', async (t) => {
@@ -220,8 +263,10 @@ test('a late spectator is approved on the live table and an uncontested winner c
   for (const viewport of [mobile, { width: 1920, height: 920 }]) {
     await winnerPage.setViewportSize(viewport);
     const position = await prompt.boundingBox();
-    assert.ok(position && position.y > viewport.height * 0.25 && position.y + position.height < viewport.height * 0.8,
-      'the winner’s choice stays close to the center, not in the dock');
+    assert.ok(
+      position && position.y > viewport.height * 0.25 && position.y + position.height < viewport.height * 0.8,
+      'the winner’s choice stays close to the center, not in the dock',
+    );
   }
   assert.equal(await button(newcomer, 'Show my cards').count(), 0);
   const hidden = (await (await newcomer.request.get(url)).json()) as Snapshot;
@@ -237,7 +282,9 @@ test('a late spectator is approved on the live table and an uncontested winner c
   await newcomer.getByText(shown.last!.shown[0].label, { exact: true }).first().waitFor();
   const probe = await cardProbe(newcomer);
   const folded = probe.beats.filter(({ id, seat }) => id === 'poker-fold' && seat === String(dealer));
-  const shownInPlace = probe.beats.filter(({ id, shownSeat }) => id === 'poker-flip' && shownSeat === String(winnerSeat));
+  const shownInPlace = probe.beats.filter(
+    ({ id, shownSeat }) => id === 'poker-flip' && shownSeat === String(winnerSeat),
+  );
   assert.equal(folded.length, 2);
   assert.equal(shownInPlace.length, 2);
   assert.equal(shownInPlace[1].delay, shownInPlace[0].delay, 'the pair turns over as one packet');
@@ -297,7 +344,7 @@ test('a new Table Master link chooses one unit before approving different starti
   await signIn(host);
   const created = await host.request.post(`${stack.origin}/api/tables`, { headers: { Origin: stack.origin } });
   assert.ok(created.ok());
-  const { tableId, invite: token } = await created.json() as { tableId: string; invite: string };
+  const { tableId, invite: token } = (await created.json()) as { tableId: string; invite: string };
   const tableUrl = `${stack.origin}/tables/${tableId}`;
   const invite = `${stack.origin}/join/${tableId}#${token}`;
   await host.goto(`${tableUrl}/manage`);
@@ -346,7 +393,10 @@ test('a new Table Master link chooses one unit before approving different starti
     await page.getByText(/Buy-in request sent/).waitFor();
     await page.getByText(/\$0\.25\/\$0\.50 blinds/).waitFor();
     await button(host, 'Review 1 pending buy-in').click();
-    const request = host.getByRole('list', { name: 'Pending entry requests' }).getByRole('listitem').filter({ hasText: name });
+    const request = host
+      .getByRole('list', { name: 'Pending entry requests' })
+      .getByRole('listitem')
+      .filter({ hasText: name });
     assert.equal(await request.getByRole('radio').count(), 0);
     assert.equal(await request.getByRole('spinbutton').count(), 1, 'only the shared-unit stack field is visible');
     await request.getByRole('spinbutton', { name: 'Stack value ($)', exact: true }).fill(stackValue);
@@ -363,12 +413,24 @@ test('a new Table Master link chooses one unit before approving different starti
 
   for (const page of [host, guest, other]) {
     await page.getByText(/\$0\.25\/\$0\.50 blinds/).waitFor();
-    assert.deepEqual(await page.locator('.seat:not(.empty) .seat-stack').allTextContents().then(values => values.sort()),
-      ['$100', '$25', '$60']);
+    assert.deepEqual(
+      await page
+        .locator('.seat:not(.empty) .seat-stack')
+        .allTextContents()
+        .then((values) => values.sort()),
+      ['$100', '$25', '$60'],
+    );
   }
   const history = await host.request.get(`${stack.origin}/api/history/${tableId}`);
-  const ledger = await history.json() as LedgerView;
-  assert.deepEqual(ledger.entries.map(({ chips, amountMinor }) => [chips, amountMinor]), [[6000, 1250], [2500, 0], [10000, 0]]);
+  const ledger = (await history.json()) as LedgerView;
+  assert.deepEqual(
+    ledger.entries.map(({ chips, amountMinor }) => [chips, amountMinor]),
+    [
+      [6000, 1250],
+      [2500, 0],
+      [10000, 0],
+    ],
+  );
   await button(host, 'Start game').click();
   const opening = await openingHand(host);
   assert.equal(opening.pot, 75);
@@ -492,7 +554,10 @@ test('the master can pause, correct a stack from the felt, and hand off without 
   await button(folder, 'Fold').click();
   await button(winner, 'Keep them private').click();
   await button(winner, 'Keep them private').waitFor({ state: 'hidden' });
-  assert.deepEqual(((await (await guest.request.get(`${stack.origin}/api${tablePath}`)).json()) as Snapshot).last?.shown, []);
+  assert.deepEqual(
+    ((await (await guest.request.get(`${stack.origin}/api${tablePath}`)).json()) as Snapshot).last?.shown,
+    [],
+  );
   await button(guest, 'Table master').click();
   await button(guest, 'Settlement').click();
   await guest.getByRole('checkbox', { name: 'I confirm closing the table.' }).check();
@@ -522,11 +587,18 @@ test('zero- and three-decimal currencies agree between chip values, settings, an
     await button(host, 'Settings').click();
     await settings.getByLabel(/^Chip value/).fill(price);
     await settings.getByLabel(/^Buy-in value/).fill(amount);
-    assert.equal(await settings.getByLabel(/^Starting stack/).inputValue(), starting, 'repricing does not change the number of chips');
+    assert.equal(
+      await settings.getByLabel(/^Starting stack/).inputValue(),
+      starting,
+      'repricing does not change the number of chips',
+    );
     await button(host, 'Save settings').click();
     await button(host, 'Players').click();
     const issue = host.getByRole('form', { name: 'Fund seat' });
-    await issue.getByLabel(/^Stack value/).and(host.locator(`input[value="${starting}"]`)).waitFor();
+    await issue
+      .getByLabel(/^Stack value/)
+      .and(host.locator(`input[value="${starting}"]`))
+      .waitFor();
     await issue.getByText('Record cash received (optional)', { exact: true }).click();
     const cash = issue.getByLabel(/^Recorded cash/);
     assert.equal(await cash.getAttribute('placeholder'), amount);
@@ -535,7 +607,9 @@ test('zero- and three-decimal currencies agree between chip values, settings, an
     await issue.getByRole('checkbox').check();
     await issue.getByRole('button', { name: 'Fund seat' }).click();
     await host.getByText(/Ready to play/).waitFor();
-    const { settings: saved, seats } = await (await host.request.get(`${stack.origin}/api${tablePath}`)).json() as Snapshot;
+    const { settings: saved, seats } = (await (
+      await host.request.get(`${stack.origin}/api${tablePath}`)
+    ).json()) as Snapshot;
     assert.equal(saved.chipValueMinor, rate);
     assert.equal(seats[0]?.stack, 1000);
     await host.keyboard.press('Escape');
@@ -560,7 +634,11 @@ test('currency display converts felt amounts through the configured chip value',
   await button(host, 'Settings').click();
   const settings = host.getByRole('region', { name: 'Table settings' });
   assert.equal(await settings.getByLabel('Turn seconds').count(), 0);
-  assert.equal(await settings.getByRole('radio', { name: /^(Chips|Money)/ }).count(), 0, 'display choice moved to entry approval');
+  assert.equal(
+    await settings.getByRole('radio', { name: /^(Chips|Money)/ }).count(),
+    0,
+    'display choice moved to entry approval',
+  );
   assert.equal(await settings.getByText('Show amounts as', { exact: true }).count(), 0);
   const appOrigin = stack.origin;
   const readSettings = async (): Promise<Snapshot['settings']> => {
@@ -579,7 +657,7 @@ test('currency display converts felt amounts through the configured chip value',
   await host.getByRole('heading', { name: 'Correct the settlement ledger' }).waitFor();
   const cashOut = host.getByRole('form', { name: 'Cash out' });
   await cashOut.getByText(/: \$250 in play\./).waitFor();
-  assert.match(await cashOut.locator('select option:checked').textContent() ?? '', /· \$250\b/);
+  assert.match((await cashOut.locator('select option:checked').textContent()) ?? '', /· \$250\b/);
   await cashOut.getByLabel('Cash-out amount ($)').waitFor();
   await button(host, 'Players').click();
   const correction = host.getByRole('region', { name: 'Correct a stack' });
@@ -603,7 +681,10 @@ test('currency display converts felt amounts through the configured chip value',
   assert.equal((await readSettings()).turnSeconds, 45, 'saving display settings does not reset the clock');
   await host.keyboard.press('Escape');
   await host.getByRole('link', { name: 'Ledger and hand history' }).click();
-  await host.getByRole('complementary', { name: 'Table history' }).getByText('Cash-out · USD 12.34', { exact: true }).waitFor();
+  await host
+    .getByRole('complementary', { name: 'Table history' })
+    .getByText('Cash-out · USD 12.34', { exact: true })
+    .waitFor();
 });
 
 test('History retries its initial load and both cursors without hiding the last good page', async (t) => {
@@ -613,19 +694,22 @@ test('History retries its initial load and both cursors without hiding the last 
   await host.locator('.seat:not(.empty) .seat-stack').filter({ hasText: '1,000,000,000' }).waitFor();
   const historyPath = tablePath.replace('/tables/', '/history/');
   const attempts: string[] = [];
-  await host.route((url) => url.pathname === `/api${historyPath}`, async (route) => {
-    const query = new URL(route.request().url()).searchParams;
-    const key = query.toString();
-    const failed = !attempts.includes(key);
-    attempts.push(key);
-    if (failed) return route.fulfill({ status: 503, json: { error: 'History is temporarily unavailable.' } });
-    const response = await route.fetch();
-    const data = await response.json() as LedgerView;
-    // Expose both controls without requiring 26 journal entries and completed hands.
-    if (!query.has('before')) data.next = data.entries[0].id;
-    if (!query.has('beforeHand')) data.nextHand = 1;
-    await route.fulfill({ response, json: data });
-  });
+  await host.route(
+    (url) => url.pathname === `/api${historyPath}`,
+    async (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      const key = query.toString();
+      const failed = !attempts.includes(key);
+      attempts.push(key);
+      if (failed) return route.fulfill({ status: 503, json: { error: 'History is temporarily unavailable.' } });
+      const response = await route.fetch();
+      const data = (await response.json()) as LedgerView;
+      // Expose both controls without requiring 26 journal entries and completed hands.
+      if (!query.has('before')) data.next = data.entries[0].id;
+      if (!query.has('beforeHand')) data.nextHand = 1;
+      await route.fulfill({ response, json: data });
+    },
+  );
   await host.goto(`${stack.origin}${historyPath}`);
   const error = host.getByRole('alert').filter({ hasText: 'History is temporarily unavailable.' });
   const receipt = host.getByText('Buy-in · USD 0.00', { exact: true });
@@ -661,11 +745,18 @@ test('chip piles stay visual before funding, sign-out is guarded during a hand, 
   const guest = await profile(t, '1002');
   const third = await profile(t, '1003');
   const { invite, tablePath, tableUrl } = await createTable(host);
-  assert.equal(await host.getByRole('region', { name: 'Chip values' }).count(), 0, 'the denominations key is not rendered');
+  assert.equal(
+    await host.getByRole('region', { name: 'Chip values' }).count(),
+    0,
+    'the denominations key is not rendered',
+  );
   assert.equal(await host.getByRole('list', { name: 'Seats' }).getByRole('img').count(), 0);
   await fundHost(host, '875');
   await host.locator('.seat:not(.empty) .seat-stack').filter({ hasText: '875' }).waitFor();
-  for (const [page, seat] of [[guest, 2], [third, 3]] as const) {
+  for (const [page, seat] of [
+    [guest, 2],
+    [third, 3],
+  ] as const) {
     await page.goto(invite);
     await signIn(page);
     await buyInAndWaitForSeat(page, host, seat);
@@ -678,7 +769,11 @@ test('chip piles stay visual before funding, sign-out is guarded during a hand, 
   await blindBet.getByText('Bet 5', { exact: true }).waitFor();
   await blindBet.getByRole('img', { name: '5 chips: 1 red' }).waitFor();
   assert.equal(await blindSeat.locator('.chip-pile').count(), 0, 'the seat card no longer carries chip icons');
-  assert.equal(await blindSeat.locator('.seat-meta .seat-bet, .seat-notice').count(), 0, 'the bet label moved to the on-felt stack');
+  assert.equal(
+    await blindSeat.locator('.seat-meta .seat-bet, .seat-notice').count(),
+    0,
+    'the bet label moved to the on-felt stack',
+  );
   await host.screenshot({ path: join(artifacts, 'table-chip-piles-desktop.png') });
   await button(host, 'Table master').click();
   await button(host, 'Stop after hand').click();
@@ -730,12 +825,22 @@ test('chip piles stay visual before funding, sign-out is guarded during a hand, 
     }
   }
   await host.getByText('Hand 1 details', { exact: true }).click();
-  await host.getByRole('table', { name: 'Result pots and winners' }).getByRole('rowheader', { name: 'Side pot 1' }).waitFor();
-  const snapshot = await (await host.request.get(`${stack.origin}/api${tablePath}`)).json() as Snapshot;
-  assert.deepEqual(snapshot.last?.pots.map((pot) => pot.amount), [2625, 250]);
+  await host
+    .getByRole('table', { name: 'Result pots and winners' })
+    .getByRole('rowheader', { name: 'Side pot 1' })
+    .waitFor();
+  const snapshot = (await (await host.request.get(`${stack.origin}/api${tablePath}`)).json()) as Snapshot;
+  assert.deepEqual(
+    snapshot.last?.pots.map((pot) => pot.amount),
+    [2625, 250],
+  );
   const net = host.getByRole('table', { name: 'Net change per seat for this hand' });
   await net.getByRole('columnheader', { name: 'Player', exact: true }).waitFor();
-  assert.deepEqual(await net.getByRole('rowheader').allTextContents(), ['Seat 1: Player 1', 'Seat 2: Player 2', 'Seat 3: Player 3']);
+  assert.deepEqual(await net.getByRole('rowheader').allTextContents(), [
+    'Seat 1: Player 1',
+    'Seat 2: Player 2',
+    'Seat 3: Player 3',
+  ]);
   await button(guest, 'Sign out').click();
   await guest.getByRole('heading', { name: 'Sign in to play' }).waitFor();
 });
@@ -773,8 +878,11 @@ test('a forced all-in has one explicit action at mobile width', async (t) => {
     await activate(dealer, button(dealer, scenario.move));
     if (scenario.call) await activate(other, button(other, scenario.call));
     await host.getByText('Hand 1 details', { exact: true }).waitFor();
-    const snapshot = await (await host.request.get(`${stack.origin}/api${tablePath}`)).json() as Snapshot;
-    assert.deepEqual(snapshot.last?.pots.map((pot) => pot.amount), [scenario.pot]);
+    const snapshot = (await (await host.request.get(`${stack.origin}/api${tablePath}`)).json()) as Snapshot;
+    assert.deepEqual(
+      snapshot.last?.pots.map((pot) => pot.amount),
+      [scenario.pot],
+    );
     await host.context().close();
     await guest.context().close();
   }
@@ -807,26 +915,43 @@ test('the raise field fits four-digit amounts and clears the seat in short windo
     await page.getByRole('form', { name: 'Raise amount' }).waitFor();
     const { blocked, wagerOverlap } = await page.locator('.bet-editor :is(input, button)').evaluateAll((controls) => {
       const seat = document.querySelector('.seat.you')!;
-      const occupied = [seat, ...seat.querySelectorAll('abbr, .table-bet-label, .table-bet-chips .chip-disc')]
-        .map((element) => element.getBoundingClientRect());
-      const intersects = (a: DOMRect, b: DOMRect) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1
-        && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
-      const blocked = controls.filter((control) => {
-        const bounds = control.getBoundingClientRect();
-        const { left, top, right, bottom } = bounds;
-        return left < 0 || top < 0 || right > innerWidth || bottom > innerHeight
-          || occupied.some((rect) => intersects(bounds, rect))
-          || !control.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
-      }).map((control) => control.getAttribute('aria-label') || control.textContent);
-      const boardLabels = [...document.querySelectorAll('.board-street, .board-pot')].map((label) => label.getBoundingClientRect());
-      const wagerOverlap = [...document.querySelectorAll('.seat[data-position="5"] :is(.table-bet-label, .table-bet-chips .chip-disc)')]
-        .some((chip) => boardLabels.some((label) => intersects(chip.getBoundingClientRect(), label)));
+      const occupied = [seat, ...seat.querySelectorAll('abbr, .table-bet-label, .table-bet-chips .chip-disc')].map(
+        (element) => element.getBoundingClientRect(),
+      );
+      const intersects = (a: DOMRect, b: DOMRect) =>
+        Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+        Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+      const blocked = controls
+        .filter((control) => {
+          const bounds = control.getBoundingClientRect();
+          const { left, top, right, bottom } = bounds;
+          return (
+            left < 0 ||
+            top < 0 ||
+            right > innerWidth ||
+            bottom > innerHeight ||
+            occupied.some((rect) => intersects(bounds, rect)) ||
+            !control.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2))
+          );
+        })
+        .map((control) => control.getAttribute('aria-label') || control.textContent);
+      const boardLabels = [...document.querySelectorAll('.board-street, .board-pot')].map((label) =>
+        label.getBoundingClientRect(),
+      );
+      const wagerOverlap = [
+        ...document.querySelectorAll('.seat[data-position="5"] :is(.table-bet-label, .table-bet-chips .chip-disc)'),
+      ].some((chip) => boardLabels.some((label) => intersects(chip.getBoundingClientRect(), label)));
       return { blocked, wagerOverlap };
     });
     assert.deepEqual(blocked, [], `raise controls are clear of the seat and reachable at ${width}×${height}`);
     assert.equal(wagerOverlap, false, `the far wager clears the board labels at ${width}×${height}`);
   };
-  for (const { width, height } of [{ width: 1200, height: 800 }, mobile, { width: 681, height: 480 }, { width: 680, height: 480 }]) {
+  for (const { width, height } of [
+    { width: 1200, height: 800 },
+    mobile,
+    { width: 681, height: 480 },
+    { width: 680, height: 480 },
+  ]) {
     await checkEditor(dealer, width, height);
     await dealer.screenshot({ path: join(artifacts, `raise-flush-${width}x${height}.png`) });
     await button(dealer, 'Cancel').click();
@@ -866,13 +991,18 @@ test('a currency raise shows and submits the same exact amount on mobile', async
     const seat = document.querySelector('.seat.to-act')!.getBoundingClientRect();
     const toolbar = document.querySelector('.table-toolbar')!.getBoundingClientRect();
     const controls = document.querySelector('.player-controls.betting')!.getBoundingClientRect();
-    return seat.top >= toolbar.bottom && seat.bottom <= innerHeight && controls.bottom <= seat.top + 1 && controls.top >= toolbar.bottom;
+    return (
+      seat.top >= toolbar.bottom &&
+      seat.bottom <= innerHeight &&
+      controls.bottom <= seat.top + 1 &&
+      controls.top >= toolbar.bottom
+    );
   });
   assert.ok(unclipped, 'the expanded betting controls stay above the active seat and inside the viewport');
   await dealer.screenshot({ path: join(artifacts, 'currency-raise-mobile.png') });
   await button(dealer, 'Confirm raise to $5.25').click();
   await dealer.getByText('Raised to $5.25', { exact: true }).waitFor();
-  const snapshot = await (await dealer.request.get(`${stack.origin}/api${tablePath}`)).json() as Snapshot;
+  const snapshot = (await (await dealer.request.get(`${stack.origin}/api${tablePath}`)).json()) as Snapshot;
   assert.equal(snapshot.hand?.currentBet, 21);
 });
 
@@ -891,7 +1021,10 @@ test('themes and hats sync live to players and spectators without replacing Flux
   const guestRoom = guest.getByRole('region', { name: 'Private table' });
   const spectatorRoom = spectator.getByRole('region', { name: 'Private table' });
   const waitForRoom = (page: Page, room: string) =>
-    page.getByRole('region', { name: 'Private table' }).and(page.locator(`[data-room="${room}"]`)).waitFor();
+    page
+      .getByRole('region', { name: 'Private table' })
+      .and(page.locator(`[data-room="${room}"]`))
+      .waitFor();
   const portrait = hostRoom.locator('[data-seat=\"2\"] .table-portrait .avatar img');
   await portrait.waitFor();
   assert.ok(await portrait.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0));
@@ -923,10 +1056,19 @@ test('themes and hats sync live to players and spectators without replacing Flux
   assert.ok((await activeMotion()) > 0, 'Winter Lodge has ambient motion by default');
   await motion.uncheck();
   assert.equal(await activeMotion(), 0);
-  assert.ok(await host.locator('.table-stage .scene-fx').evaluate((element) => element.getAnimations({ subtree: true }).length > 0),
-    'motion is a local preference, not a table setting');
+  assert.ok(
+    await host
+      .locator('.table-stage .scene-fx')
+      .evaluate((element) => element.getAnimations({ subtree: true }).length > 0),
+    'motion is a local preference, not a table setting',
+  );
   await guest.screenshot({ path: join(artifacts, 'customize-winter-mobile.png'), fullPage: true });
-  for (const [value, label] of [['duck', 'Rubber duck'], ['wizard', 'Wizard'], ['cowboy', 'Cowboy'], ['santa', 'Santa']]) {
+  for (const [value, label] of [
+    ['duck', 'Rubber duck'],
+    ['wizard', 'Wizard'],
+    ['cowboy', 'Cowboy'],
+    ['santa', 'Santa'],
+  ]) {
     await button(guest, label).click();
     await hostRoom.locator(`[data-seat=\"2\"] [data-hat=\"${value}\"]`).waitFor();
     await spectatorRoom.locator(`[data-seat="2"] [data-hat="${value}"]`).waitFor();
@@ -938,8 +1080,10 @@ test('themes and hats sync live to players and spectators without replacing Flux
   await waitForRoom(guest, 'winter-lodge');
   const waitingRail = await guest.getByRole('list', { name: 'Waiting players' }).boundingBox();
   const privateCards = await guest.getByRole('list', { name: 'Your cards' }).boundingBox();
-  assert.ok(waitingRail && privateCards && waitingRail.y + waitingRail.height <= privateCards.y,
-    'the waiting rail stays clear of hole cards');
+  assert.ok(
+    waitingRail && privateCards && waitingRail.y + waitingRail.height <= privateCards.y,
+    'the waiting rail stays clear of hole cards',
+  );
   await guest.locator('.seat.to-act').getByRole('timer').waitFor();
   assert.equal(await guest.locator('.seat.empty:visible').count(), 0, 'empty seats recede during active mobile play');
   await guest.screenshot({ path: join(artifacts, 'table-winter-mobile.png'), fullPage: true });
@@ -1003,12 +1147,19 @@ test('dealing and all-in runout use ordered motion and default audio without rep
   await guest.getByRole('list', { name: 'Your cards', exact: true }).getByRole('listitem').nth(1).waitFor();
   const opening = await cardProbe(host);
   const dealt = opening.beats.filter(({ id }) => id === 'poker-deal');
-  assert.deepEqual(dealt.map(({ seat }) => Number(seat)), [3 - dealerSeat, dealerSeat, 3 - dealerSeat, dealerSeat]);
+  assert.deepEqual(
+    dealt.map(({ seat }) => Number(seat)),
+    [3 - dealerSeat, dealerSeat, 3 - dealerSeat, dealerSeat],
+  );
   assert.ok(dealt.every(({ delay, duration }, index) => duration >= 250 && (!index || delay > dealt[index - 1].delay)));
   assert.equal(opening.beats.filter(({ id, seat }) => id === 'poker-flip' && seat === null).length, 2);
   assert.equal(opening.audio.filter((delay) => delay >= 0.1).length, 4, 'each sliding card emits a paper cue');
   assert.ok(opening.audio.every((delay, i) => !i || delay >= opening.audio[i - 1]));
-  assert.deepEqual(await cardProbe(guest), { beats: [], audio: [] }, 'reduced motion and mute leave cards immediately readable');
+  assert.deepEqual(
+    await cardProbe(guest),
+    { beats: [], audio: [] },
+    'reduced motion and mute leave cards immediately readable',
+  );
   await cardsAtRest(host);
   await host.screenshot({ path: join(artifacts, 'cards-dealt-desktop.png'), fullPage: true });
 
@@ -1021,8 +1172,12 @@ test('dealing and all-in runout use ordered motion and default audio without rep
   await other.getByRole('button', { name: /^Call .*all-in/ }).click();
   await host.waitForFunction(() => {
     const cards = document.querySelectorAll('.community-cards > .card');
-    return cards.length === 5 && getComputedStyle(cards[2]).visibility === 'visible' &&
-      getComputedStyle(cards[3]).visibility === 'hidden' && getComputedStyle(cards[4]).visibility === 'hidden';
+    return (
+      cards.length === 5 &&
+      getComputedStyle(cards[2]).visibility === 'visible' &&
+      getComputedStyle(cards[3]).visibility === 'hidden' &&
+      getComputedStyle(cards[4]).visibility === 'hidden'
+    );
   });
   await host.screenshot({ path: join(artifacts, 'cards-mid-runout-desktop.png') });
   const finished = await cardProbe(host);
@@ -1031,18 +1186,33 @@ test('dealing and all-in runout use ordered motion and default audio without rep
   const showdown = runout.filter(({ shownSeat }) => shownSeat !== null);
   assert.equal(community.length, 5);
   assert.ok(community.every(({ delay }, i) => !i || delay > community[i - 1].delay));
-  assert.ok(community[3].delay - community[2].delay > community[2].delay - community[1].delay, 'take a beat before the turn');
+  assert.ok(
+    community[3].delay - community[2].delay > community[2].delay - community[1].delay,
+    'take a beat before the turn',
+  );
   assert.equal(showdown.length, 4);
   assert.ok(showdown[0].delay >= community[4].delay + community[4].duration);
-  assert.equal(finished.audio.slice(opening.audio.length).filter((delay) => delay >= 0.18).length, 14, 'two paper transients per community card and shown pair');
+  assert.equal(
+    finished.audio.slice(opening.audio.length).filter((delay) => delay >= 0.18).length,
+    14,
+    'two paper transients per community card and shown pair',
+  );
   assert.deepEqual(await cardProbe(guest), { beats: [], audio: [] });
   const trayFits = await guest.locator('.showdown-tray').evaluateAll((trays) => {
     const arena = document.querySelector('.table-arena')!.getBoundingClientRect();
-    return trays.length > 0 && trays.every((tray) => {
-      const box = tray.getBoundingClientRect();
-      return box.left >= arena.left && box.right <= arena.right && box.top >= arena.top
-        && box.bottom <= arena.bottom && box.height > 0;
-    });
+    return (
+      trays.length > 0 &&
+      trays.every((tray) => {
+        const box = tray.getBoundingClientRect();
+        return (
+          box.left >= arena.left &&
+          box.right <= arena.right &&
+          box.top >= arena.top &&
+          box.bottom <= arena.bottom &&
+          box.height > 0
+        );
+      })
+    );
   });
   assert.equal(trayFits, true, 'the shown hands stay inside the felt');
   await cardsAtRest(host);
@@ -1061,7 +1231,10 @@ test('table menus dismiss outside and live History keeps the host connected unti
   const guest = await profile(t, '1002', { width: 320, height: 640 });
   let tableDisconnects = 0;
   host.on('websocket', (socket) => {
-    if (socket.url().includes('/ws/tables/')) socket.on('close', () => { tableDisconnects += 1; });
+    if (socket.url().includes('/ws/tables/'))
+      socket.on('close', () => {
+        tableDisconnects += 1;
+      });
   });
   const { invite, tablePath, tableUrl } = await createTable(host);
   await button(host, 'Fund your seat').click();
@@ -1084,7 +1257,10 @@ test('table menus dismiss outside and live History keeps the host connected unti
   await customize.click();
   assert.equal(await customize.getAttribute('aria-expanded'), 'false', 'the trigger also closes Customize');
 
-  for (const [name, title] of [['Invite', 'Invite players'], ['Table master', 'Table master']]) {
+  for (const [name, title] of [
+    ['Invite', 'Invite players'],
+    ['Table master', 'Table master'],
+  ]) {
     const trigger = button(host, name);
     await trigger.click();
     const dialog = host.getByRole('dialog', { name: title, exact: true });
@@ -1094,7 +1270,10 @@ test('table menus dismiss outside and live History keeps the host connected unti
     assert.ok(await dialog.isVisible(), 'an inside click does not dismiss a dialog');
     await host.mouse.click(4, 4);
     await dialog.waitFor({ state: 'hidden' });
-    assert.ok(await trigger.evaluate((element) => element === document.activeElement), 'outside click restores trigger focus');
+    assert.ok(
+      await trigger.evaluate((element) => element === document.activeElement),
+      'outside click restores trigger focus',
+    );
   }
 
   const back = host.getByRole('link', { name: /Back to table/ });
@@ -1122,7 +1301,9 @@ test('table menus dismiss outside and live History keeps the host connected unti
   await drawer.getByRole('heading', { name: 'Completed hands' }).waitFor();
   assert.equal(host.url(), tableUrl);
   assert.equal(tableDisconnects, beforeHistory);
-  assert.ok((await (await guest.request.get(`${stack.origin}/api${tablePath}`)).json() as Snapshot).seats[0]?.connected);
+  assert.ok(
+    ((await (await guest.request.get(`${stack.origin}/api${tablePath}`)).json()) as Snapshot).seats[0]?.connected,
+  );
   await host.screenshot({ path: join(artifacts, 'live-history-mobile.png') });
   await button(actor, 'Fold').click();
   await drawer.getByText(/^Hand 1 ·/).waitFor();
@@ -1140,9 +1321,25 @@ test('table menus dismiss outside and live History keeps the host connected unti
   await host.waitForURL(tableUrl);
 });
 
-type Box = { x: number; y: number; width: number; height: number; top: number; bottom: number; left: number; right: number };
+type Box = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+};
 type ShellMeasure = Box & { scrollHeight: number; scrollWidth: number; innerWidth: number; innerHeight: number };
-type ShellCheck = { width: number; height: number; scrollHeight: number; scrollWidth: number; innerWidth: number; innerHeight: number };
+type ShellCheck = {
+  width: number;
+  height: number;
+  scrollHeight: number;
+  scrollWidth: number;
+  innerWidth: number;
+  innerHeight: number;
+};
 type ShellViewport = { innerWidth: number; innerHeight: number };
 
 test('the table route is a full-viewport game shell', async (t) => {
@@ -1152,13 +1349,16 @@ test('the table route is a full-viewport game shell', async (t) => {
   await host.locator('.app-shell.table-screen').waitFor();
   await host.getByText('Live', { exact: true }).waitFor();
 
-  const box = (locator: Locator): Promise<Box> => locator.evaluate((node) => {
-    const { x, y, width, height, top, bottom, left, right } = node.getBoundingClientRect();
-    return { x, y, width, height, top, bottom, left, right };
-  });
+  const box = (locator: Locator): Promise<Box> =>
+    locator.evaluate((node) => {
+      const { x, y, width, height, top, bottom, left, right } = node.getBoundingClientRect();
+      return { x, y, width, height, top, bottom, left, right };
+    });
   const inside = (inner: Box, outer: Box, tolerance = 0.5) =>
-    inner.x >= outer.x - tolerance && inner.y >= outer.y - tolerance &&
-    inner.right <= outer.right + tolerance && inner.bottom <= outer.bottom + tolerance;
+    inner.x >= outer.x - tolerance &&
+    inner.y >= outer.y - tolerance &&
+    inner.right <= outer.right + tolerance &&
+    inner.bottom <= outer.bottom + tolerance;
   const shown = (value: Box | ShellMeasure | ShellCheck | ShellViewport) => JSON.stringify(value);
 
   assert.equal(await host.locator('.app-header').isVisible(), false, 'the game hides the website header');
@@ -1166,25 +1366,43 @@ test('the table route is a full-viewport game shell', async (t) => {
   const shell = await host.evaluate((): ShellMeasure => {
     const box = document.querySelector('.app-shell.table-screen')!.getBoundingClientRect();
     return {
-      width: box.width, height: box.height, x: box.x, y: box.y, top: box.top, left: box.left, bottom: box.bottom, right: box.right,
-      scrollHeight: document.documentElement.scrollHeight, scrollWidth: document.documentElement.scrollWidth,
-      innerWidth, innerHeight,
+      width: box.width,
+      height: box.height,
+      x: box.x,
+      y: box.y,
+      top: box.top,
+      left: box.left,
+      bottom: box.bottom,
+      right: box.right,
+      scrollHeight: document.documentElement.scrollHeight,
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth,
+      innerHeight,
     };
   });
-  assert.ok(Math.abs(shell.width - shell.innerWidth) <= 1 && Math.abs(shell.height - shell.innerHeight) <= 1,
-    `the shell fills the viewport: shell ${shown(shell)} vs viewport ${shell.innerWidth}x${shell.innerHeight}`);
-  assert.ok(shell.scrollHeight <= shell.innerHeight + 1 && shell.scrollWidth <= shell.innerWidth,
-    `the game shell never scrolls the page: scroll ${shell.scrollWidth}x${shell.scrollHeight} vs viewport ${shell.innerWidth}x${shell.innerHeight}`);
+  assert.ok(
+    Math.abs(shell.width - shell.innerWidth) <= 1 && Math.abs(shell.height - shell.innerHeight) <= 1,
+    `the shell fills the viewport: shell ${shown(shell)} vs viewport ${shell.innerWidth}x${shell.innerHeight}`,
+  );
+  assert.ok(
+    shell.scrollHeight <= shell.innerHeight + 1 && shell.scrollWidth <= shell.innerWidth,
+    `the game shell never scrolls the page: scroll ${shell.scrollWidth}x${shell.scrollHeight} vs viewport ${shell.innerWidth}x${shell.innerHeight}`,
+  );
 
   const stage = host.locator('.table-stage');
   const stageBox = await box(stage);
-  assert.ok(stageBox.top <= 2 && stageBox.bottom >= shell.innerHeight - 2 && stageBox.height > 500,
-    `the stage spans the viewport: ${shown(stageBox)} vs viewport height ${shell.innerHeight}`);
+  assert.ok(
+    stageBox.top <= 2 && stageBox.bottom >= shell.innerHeight - 2 && stageBox.height > 500,
+    `the stage spans the viewport: ${shown(stageBox)} vs viewport height ${shell.innerHeight}`,
+  );
 
   const arena = host.locator('.table-arena');
   const arenaBox = await box(arena);
   assert.ok(arenaBox.height > 300, `the arena keeps a playable felt height: ${shown(arenaBox)}`);
-  assert.ok(inside(arenaBox, stageBox), `the arena stays inside the stage: arena ${shown(arenaBox)} vs stage ${shown(stageBox)}`);
+  assert.ok(
+    inside(arenaBox, stageBox),
+    `the arena stays inside the stage: arena ${shown(arenaBox)} vs stage ${shown(stageBox)}`,
+  );
 
   const toolbar = host.locator('.table-toolbar');
   const toolbarItems = [
@@ -1196,7 +1414,10 @@ test('the table route is a full-viewport game shell', async (t) => {
   ] as const;
   for (const [name, item] of toolbarItems) {
     assert.equal(await item.isVisible(), true, `${name} stays visible in the toolbar`);
-    assert.ok(inside(await box(item), stageBox), `${name} stays inside the stage: ${shown(await box(item))} vs stage ${shown(stageBox)}`);
+    assert.ok(
+      inside(await box(item), stageBox),
+      `${name} stays inside the stage: ${shown(await box(item))} vs stage ${shown(stageBox)}`,
+    );
   }
 
   const dock = host.locator('.table-dock');
@@ -1211,20 +1432,37 @@ test('the table route is a full-viewport game shell', async (t) => {
   assert.equal(await panel.isVisible(), true, 'Customize opens the appearance panel');
   const panelBox = await box(panel);
   const stageDuring = await box(stage);
-  assert.ok(panelBox.x < stageDuring.right && stageDuring.x < panelBox.right &&
-    panelBox.y < stageDuring.bottom && stageDuring.y < panelBox.bottom,
-    `the panel overlays the stage: panel ${shown(panelBox)} vs stage ${shown(stageDuring)}`);
-  assert.ok(Math.abs(stageDuring.width - stageBefore.width) <= 0.5 && Math.abs(stageDuring.height - stageBefore.height) <= 0.5,
-    `Customize is an overlay, not layout: stage ${shown(stageDuring)} vs before ${shown(stageBefore)}`);
+  assert.ok(
+    panelBox.x < stageDuring.right &&
+      stageDuring.x < panelBox.right &&
+      panelBox.y < stageDuring.bottom &&
+      stageDuring.y < panelBox.bottom,
+    `the panel overlays the stage: panel ${shown(panelBox)} vs stage ${shown(stageDuring)}`,
+  );
+  assert.ok(
+    Math.abs(stageDuring.width - stageBefore.width) <= 0.5 && Math.abs(stageDuring.height - stageBefore.height) <= 0.5,
+    `Customize is an overlay, not layout: stage ${shown(stageDuring)} vs before ${shown(stageBefore)}`,
+  );
   await host.keyboard.press('Escape');
   await panel.waitFor({ state: 'detached' });
 
-  for (const [width, height] of [[1415, 926], [1377, 926], [1280, 882], [1917, 935], [1120, 520]]) {
+  for (const [width, height] of [
+    [1415, 926],
+    [1377, 926],
+    [1280, 882],
+    [1917, 935],
+    [1120, 520],
+  ]) {
     await host.setViewportSize({ width, height });
     const bounds = await box(stage);
-    assert.ok(Math.abs(bounds.width - width) <= 1 && Math.abs(bounds.height - height) <= 1,
-      `table fills resized ${width}×${height} viewport: ${shown(bounds)}`);
-    assert.ok(inside(await box(toolbar), bounds) && inside(await box(dock), bounds), 'toolbar and dock remain reachable');
+    assert.ok(
+      Math.abs(bounds.width - width) <= 1 && Math.abs(bounds.height - height) <= 1,
+      `table fills resized ${width}×${height} viewport: ${shown(bounds)}`,
+    );
+    assert.ok(
+      inside(await box(toolbar), bounds) && inside(await box(dock), bounds),
+      'toolbar and dock remain reachable',
+    );
   }
 
   await host.setViewportSize({ width: 390, height: 844 });
@@ -1232,233 +1470,363 @@ test('the table route is a full-viewport game shell', async (t) => {
   const mobileShell = await host.evaluate((): ShellCheck => {
     const box = document.querySelector('.app-shell.table-screen')!.getBoundingClientRect();
     return {
-      width: box.width, height: box.height,
-      scrollHeight: document.documentElement.scrollHeight, scrollWidth: document.documentElement.scrollWidth,
-      innerWidth, innerHeight,
+      width: box.width,
+      height: box.height,
+      scrollHeight: document.documentElement.scrollHeight,
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth,
+      innerHeight,
     };
   });
-  assert.ok(mobileShell.scrollWidth <= mobileShell.innerWidth,
-    `no page scroll at phone width: scroll ${mobileShell.scrollWidth} vs viewport ${mobileShell.innerWidth}`);
-  assert.ok(Math.abs(mobileShell.width - mobileShell.innerWidth) <= 1 && Math.abs(mobileShell.height - mobileShell.innerHeight) <= 1,
-    `the shell still fills the viewport: shell ${shown(mobileShell)} vs viewport ${mobileShell.innerWidth}x${mobileShell.innerHeight}`);
+  assert.ok(
+    mobileShell.scrollWidth <= mobileShell.innerWidth,
+    `no page scroll at phone width: scroll ${mobileShell.scrollWidth} vs viewport ${mobileShell.innerWidth}`,
+  );
+  assert.ok(
+    Math.abs(mobileShell.width - mobileShell.innerWidth) <= 1 &&
+      Math.abs(mobileShell.height - mobileShell.innerHeight) <= 1,
+    `the shell still fills the viewport: shell ${shown(mobileShell)} vs viewport ${mobileShell.innerWidth}x${mobileShell.innerHeight}`,
+  );
   assert.equal(await toolbar.isVisible(), true, 'the toolbar remains visible at phone width');
   assert.equal(await dock.isVisible(), true, 'the dock remains visible at phone width');
   const mobileDock = await box(dock);
-  assert.ok(mobileDock.bottom <= mobileShell.innerHeight + 1, `the dock bottom stays inside the viewport: ${shown(mobileDock)} vs viewport ${mobileShell.innerHeight}`);
+  assert.ok(
+    mobileDock.bottom <= mobileShell.innerHeight + 1,
+    `the dock bottom stays inside the viewport: ${shown(mobileDock)} vs viewport ${mobileShell.innerHeight}`,
+  );
 });
 
-test('a three-player game handles raises, checkdowns, side pots, rebuys, and adaptive layouts', { timeout: 60_000 }, async (t) => {
-  const host = await profile(t, '1001', { width: 1180, height: 820 });
-  const guest = await profile(t, '1002', mobile);
-  const third = await profile(t, '1003', { width: 1024, height: 768 });
-  const { invite, tablePath } = await createTable(host);
-  const errors: string[] = [];
-  const watch = (page: Page, label: string) => {
-    page.on('console', (message) => { if (message.type() === 'error') errors.push(`${label}: ${message.text()}`); });
-    page.on('pageerror', (error) => errors.push(`${label}: ${error.message}`));
-    page.on('response', (response) => { if (response.status() >= 500) errors.push(`${label}: HTTP ${response.status()} ${response.url()}`); });
-  };
-  watch(host, 'host');
-  await fundHost(host, '500');
-  await guest.goto(invite);
-  await signIn(guest);
-  watch(guest, 'guest');
-  // Keep all stacks distinct after any split of the first two pots (30 and 210).
-  await buyInAndWaitForSeat(guest, host, 2, 0, 310);
-  await third.goto(invite);
-  await signIn(third);
-  watch(third, 'third');
-  await buyInAndWaitForSeat(third, host, 3, 0, 110);
-  const pages: Record<string, Page> = { '1001': host, '1002': guest, '1003': third };
-  const read = async (page: Page = host) => (await page.request.get(`${stack.origin}/api${tablePath}`)).json() as Promise<Snapshot>;
-  const waitUntil = async <T,>(read: () => Promise<T | null | undefined>, label: string, timeout = 15_000): Promise<T> => {
-    const start = Date.now();
-    for (;;) {
-      const value = await read();
-      if (value) return value;
-      if (Date.now() - start > timeout) assert.fail(`Timed out waiting for ${label}`);
-      await new Promise((resolve) => setTimeout(resolve, 70));
-    }
-  };
-  const actions = (page: Page) => page.getByRole('group', { name: 'Betting actions' });
-  const actor = async () => {
-    const state = await waitUntil(async () => { const s = await read(); return s.hand && s.hand.toAct !== null ? s : null; }, 'next actor');
-    const seat = state.seats[state.hand!.toAct! - 1]!;
-    const page = pages[seat.userId];
-    const own = await read(page);
-    return { state, page, options: own.you.options! };
-  };
-  const checkOrCall = async (page: Page, options: Snapshot['you']['options']) => {
-    assert.ok(options);
-    if (options.check) await actions(page).getByRole('button', { name: 'Check', exact: true }).click();
-    else await actions(page).getByRole('button', { name: /^Call/ }).click();
-  };
-  const assertClearBets = async () => {
-    const hits = await guest.evaluate(() => {
-      const overlap = (a: DOMRect, b: DOMRect) => a.width > 0 && b.width > 0 && a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1;
-      const targets = [...document.querySelectorAll('.seat:not(.empty), .seat-cards, .seat-notice, .player-controls.betting, .hole-cards, .turn-state, .table-pot, .community-cards, .board-street, .board-pending')];
-      const found: string[] = [];
-      for (const bet of document.querySelectorAll('.table-bet-stack')) for (const target of targets) {
-        if (overlap(bet.getBoundingClientRect(), target.getBoundingClientRect())) found.push(`${(bet as HTMLElement).dataset.position}->${target.className}`);
+test(
+  'a three-player game handles raises, checkdowns, side pots, rebuys, and adaptive layouts',
+  { timeout: 60_000 },
+  async (t) => {
+    const host = await profile(t, '1001', { width: 1180, height: 820 });
+    const guest = await profile(t, '1002', mobile);
+    const third = await profile(t, '1003', { width: 1024, height: 768 });
+    const { invite, tablePath } = await createTable(host);
+    const errors: string[] = [];
+    const watch = (page: Page, label: string) => {
+      page.on('console', (message) => {
+        if (message.type() === 'error') errors.push(`${label}: ${message.text()}`);
+      });
+      page.on('pageerror', (error) => errors.push(`${label}: ${error.message}`));
+      page.on('response', (response) => {
+        if (response.status() >= 500) errors.push(`${label}: HTTP ${response.status()} ${response.url()}`);
+      });
+    };
+    watch(host, 'host');
+    await fundHost(host, '500');
+    await guest.goto(invite);
+    await signIn(guest);
+    watch(guest, 'guest');
+    // Keep all stacks distinct after any split of the first two pots (30 and 210).
+    await buyInAndWaitForSeat(guest, host, 2, 0, 310);
+    await third.goto(invite);
+    await signIn(third);
+    watch(third, 'third');
+    await buyInAndWaitForSeat(third, host, 3, 0, 110);
+    const pages: Record<string, Page> = { '1001': host, '1002': guest, '1003': third };
+    const read = async (page: Page = host) =>
+      (await page.request.get(`${stack.origin}/api${tablePath}`)).json() as Promise<Snapshot>;
+    const waitUntil = async <T>(
+      read: () => Promise<T | null | undefined>,
+      label: string,
+      timeout = 15_000,
+    ): Promise<T> => {
+      const start = Date.now();
+      for (;;) {
+        const value = await read();
+        if (value) return value;
+        if (Date.now() - start > timeout) assert.fail(`Timed out waiting for ${label}`);
+        await new Promise((resolve) => setTimeout(resolve, 70));
       }
-      return found;
-    });
-    assert.deepEqual(hits, [], 'bet stacks never cover seats, cards, notices, pot, or controls');
-  };
-  const raiseTo = async (page: Page, options: NonNullable<Snapshot['you']['options']>, desired: number) => {
-    const sizing = options.raise!;
-    await actions(page).getByRole('button', { name: /^(Raise|Bet)$/ }).click();
-    const input = page.getByRole('spinbutton', { name: /^(Raise to|Bet) / });
-    await input.fill(String(Math.max(sizing.min, Math.min(sizing.max, desired))));
-    if (page === guest) {
-      await assertClearBets();
-      await guest.setViewportSize({ width: 320, height: 640 });
-      await assertClearBets();
-      await guest.setViewportSize(mobile);
+    };
+    const actions = (page: Page) => page.getByRole('group', { name: 'Betting actions' });
+    const actor = async () => {
+      const state = await waitUntil(async () => {
+        const s = await read();
+        return s.hand && s.hand.toAct !== null ? s : null;
+      }, 'next actor');
+      const seat = state.seats[state.hand!.toAct! - 1]!;
+      const page = pages[seat.userId];
+      const own = await read(page);
+      return { state, page, options: own.you.options! };
+    };
+    const checkOrCall = async (page: Page, options: Snapshot['you']['options']) => {
+      assert.ok(options);
+      if (options.check) await actions(page).getByRole('button', { name: 'Check', exact: true }).click();
+      else await actions(page).getByRole('button', { name: /^Call/ }).click();
+    };
+    const assertClearBets = async () => {
+      const hits = await guest.evaluate(() => {
+        const overlap = (a: DOMRect, b: DOMRect) =>
+          a.width > 0 &&
+          b.width > 0 &&
+          a.left < b.right - 1 &&
+          a.right > b.left + 1 &&
+          a.top < b.bottom - 1 &&
+          a.bottom > b.top + 1;
+        const targets = [
+          ...document.querySelectorAll(
+            '.seat:not(.empty), .seat-cards, .seat-notice, .player-controls.betting, .hole-cards, .turn-state, .table-pot, .community-cards, .board-street, .board-pending',
+          ),
+        ];
+        const found: string[] = [];
+        for (const bet of document.querySelectorAll('.table-bet-stack'))
+          for (const target of targets) {
+            if (overlap(bet.getBoundingClientRect(), target.getBoundingClientRect()))
+              found.push(`${(bet as HTMLElement).dataset.position}->${target.className}`);
+          }
+        return found;
+      });
+      assert.deepEqual(hits, [], 'bet stacks never cover seats, cards, notices, pot, or controls');
+    };
+    const raiseTo = async (page: Page, options: NonNullable<Snapshot['you']['options']>, desired: number) => {
+      const sizing = options.raise!;
+      await actions(page)
+        .getByRole('button', { name: /^(Raise|Bet)$/ })
+        .click();
+      const input = page.getByRole('spinbutton', { name: /^(Raise to|Bet) / });
+      await input.fill(String(Math.max(sizing.min, Math.min(sizing.max, desired))));
+      if (page === guest) {
+        await assertClearBets();
+        await guest.setViewportSize({ width: 320, height: 640 });
+        await assertClearBets();
+        await guest.setViewportSize(mobile);
+      }
+      await page.getByRole('button', { name: /^Confirm (raise|bet)/ }).click();
+    };
+    const allIn = async (page: Page) => {
+      const group = actions(page);
+      const direct = group.getByRole('button', { name: /^All-in/ });
+      const raise = group.getByRole('button', { name: /^(Raise|Bet)$/ });
+      if (await direct.count()) await direct.first().click();
+      else if (await raise.count()) {
+        await raise.click();
+        await page
+          .getByRole('form', { name: /^(Raise|Bet) amount$/ })
+          .getByRole('button', { name: 'All-in', exact: true })
+          .click();
+      } else if (await group.getByRole('button', { name: /^Call/ }).count())
+        await group.getByRole('button', { name: /^Call/ }).click();
+      else await group.getByRole('button', { name: 'Check', exact: true }).click();
+    };
+    const advance = async () => {
+      const deal = button(host, 'Deal now');
+      await waitUntil(async () => ((await deal.isVisible()) ? true : null), 'Deal now', 3_000).catch(() => null);
+      if (await deal.isVisible()) await deal.click();
+    };
+    const settle = (page: Page) =>
+      page.waitForFunction(() => !document.getAnimations().some(({ id }) => id.startsWith('poker-')));
+
+    await button(host, 'Start game').click();
+    await openingHand(host);
+    let total = 500 + 310 + 110;
+    const totals: number[] = [];
+
+    // Hand 1: checkdown to a three-way showdown.
+    await waitUntil(async () => {
+      const s = await read();
+      return s.hand?.id === 1 ? s : null;
+    }, 'hand 1');
+    while (true) {
+      const state = await read();
+      if (!state.hand) break;
+      if (state.hand.toAct === null) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        continue;
+      }
+      const turn = await actor();
+      await checkOrCall(turn.page, turn.options);
     }
-    await page.getByRole('button', { name: /^Confirm (raise|bet)/ }).click();
-  };
-  const allIn = async (page: Page) => {
-    const group = actions(page);
-    const direct = group.getByRole('button', { name: /^All-in/ });
-    const raise = group.getByRole('button', { name: /^(Raise|Bet)$/ });
-    if (await direct.count()) await direct.first().click();
-    else if (await raise.count()) {
-      await raise.click();
-      await page.getByRole('form', { name: /^(Raise|Bet) amount$/ }).getByRole('button', { name: 'All-in', exact: true }).click();
-    } else if (await group.getByRole('button', { name: /^Call/ }).count()) await group.getByRole('button', { name: /^Call/ }).click();
-    else await group.getByRole('button', { name: 'Check', exact: true }).click();
-  };
-  const advance = async () => {
-    const deal = button(host, 'Deal now');
-    await waitUntil(async () => (await deal.isVisible()) ? true : null, 'Deal now', 3_000).catch(() => null);
-    if (await deal.isVisible()) await deal.click();
-  };
-  const settle = (page: Page) => page.waitForFunction(() => !document.getAnimations().some(({ id }) => id.startsWith('poker-')));
+    const end1 = await waitUntil(async () => {
+      const s = await read();
+      return s.hand === null && s.last?.id === 1 ? s : null;
+    }, 'hand 1 end');
+    assert.equal(end1.last!.showdown, true);
+    assert.equal(
+      end1.seats.reduce((sum, seat) => sum + (seat?.stack ?? 0), 0),
+      total,
+    );
+    await advance();
 
-  await button(host, 'Start game').click();
-  await openingHand(host);
-  let total = 500 + 310 + 110;
-  const totals: number[] = [];
-
-  // Hand 1: checkdown to a three-way showdown.
-  await waitUntil(async () => { const s = await read(); return s.hand?.id === 1 ? s : null; }, 'hand 1');
-  while (true) {
-    const state = await read();
-    if (!state.hand) break;
-    if (state.hand.toAct === null) { await new Promise((resolve) => setTimeout(resolve, 60)); continue; }
-    const turn = await actor();
-    await checkOrCall(turn.page, turn.options);
-  }
-  const end1 = await waitUntil(async () => { const s = await read(); return s.hand === null && s.last?.id === 1 ? s : null; }, 'hand 1 end');
-  assert.equal(end1.last!.showdown, true);
-  assert.equal(end1.seats.reduce((sum, seat) => sum + (seat?.stack ?? 0), 0), total);
-  await advance();
-
-  // Hand 2: a preflop raising war, then checkdown. Check the felt stack geometry and labels at mobile width.
-  await waitUntil(async () => { const s = await read(); return s.hand?.id === 2 ? s : null; }, 'hand 2');
-  let acted = 0;
-  while (true) {
-    const state = await read();
-    if (!state.hand) break;
-    if (state.hand.toAct === null) { await new Promise((resolve) => setTimeout(resolve, 60)); continue; }
-    const turn = await actor();
-    const shouldRaise = acted < 3 && turn.options.raise?.kind === 'raise' && turn.options.raise.min >= 20;
-    if (shouldRaise) await raiseTo(turn.page, turn.options, 30);
-    else await checkOrCall(turn.page, turn.options);
-    acted += 1;
-    if (state.hand.street === 'preflop' && acted === 2) {
-      assert.ok(await guest.locator('.table-bet-stack').count() >= 2, 'preflop bets are visible on the felt');
-      const labels = await guest.locator('.table-bet-label').allTextContents();
-      assert.ok(labels.some((label) => /\b(Bet|Called|Raised to|All-in)\b/.test(label) && !/(Raisedto|Called\d|Bet\d)/.test(label)),
-        `bet labels space words and amounts: ${labels.join(' | ')}`);
-      assert.equal(await guest.locator('.seat:has(.table-bet-stack) .seat-notice').count(), 0,
-        'bet seats use one on-felt label instead of a duplicate notice');
-      await assertClearBets();
-      await guest.screenshot({ path: join(artifacts, 'playthrough-preflop-mobile.png') });
+    // Hand 2: a preflop raising war, then checkdown. Check the felt stack geometry and labels at mobile width.
+    await waitUntil(async () => {
+      const s = await read();
+      return s.hand?.id === 2 ? s : null;
+    }, 'hand 2');
+    let acted = 0;
+    while (true) {
+      const state = await read();
+      if (!state.hand) break;
+      if (state.hand.toAct === null) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        continue;
+      }
+      const turn = await actor();
+      const shouldRaise = acted < 3 && turn.options.raise?.kind === 'raise' && turn.options.raise.min >= 20;
+      if (shouldRaise) await raiseTo(turn.page, turn.options, 30);
+      else await checkOrCall(turn.page, turn.options);
+      acted += 1;
+      if (state.hand.street === 'preflop' && acted === 2) {
+        assert.ok((await guest.locator('.table-bet-stack').count()) >= 2, 'preflop bets are visible on the felt');
+        const labels = await guest.locator('.table-bet-label').allTextContents();
+        assert.ok(
+          labels.some(
+            (label) => /\b(Bet|Called|Raised to|All-in)\b/.test(label) && !/(Raisedto|Called\d|Bet\d)/.test(label),
+          ),
+          `bet labels space words and amounts: ${labels.join(' | ')}`,
+        );
+        assert.equal(
+          await guest.locator('.seat:has(.table-bet-stack) .seat-notice').count(),
+          0,
+          'bet seats use one on-felt label instead of a duplicate notice',
+        );
+        await assertClearBets();
+        await guest.screenshot({ path: join(artifacts, 'playthrough-preflop-mobile.png') });
+      }
     }
-  }
-  const end2 = await waitUntil(async () => { const s = await read(); return s.hand === null && s.last?.id === 2 ? s : null; }, 'hand 2 end');
-  assert.equal(end2.last!.showdown, true);
-  assert.equal(end2.seats.reduce((sum, seat) => sum + (seat?.stack ?? 0), 0), total);
-  await advance();
+    const end2 = await waitUntil(async () => {
+      const s = await read();
+      return s.hand === null && s.last?.id === 2 ? s : null;
+    }, 'hand 2 end');
+    assert.equal(end2.last!.showdown, true);
+    assert.equal(
+      end2.seats.reduce((sum, seat) => sum + (seat?.stack ?? 0), 0),
+      total,
+    );
+    await advance();
 
-  // Hand 3: all-in with unequal stacks produces a side pot and runs out the board.
-  await waitUntil(async () => { const s = await read(); return s.hand?.id === 3 ? s : null; }, 'hand 3');
-  while (true) {
-    const state = await read();
-    if (!state.hand) break;
-    if (state.hand.toAct === null) { await new Promise((resolve) => setTimeout(resolve, 60)); continue; }
-    const turn = await actor();
-    await allIn(turn.page);
-  }
-  const end3 = await waitUntil(async () => { const s = await read(); return s.hand === null && s.last?.id === 3 ? s : null; }, 'hand 3 end', 20_000);
-  assert.equal(end3.last!.showdown, true);
-  assert.ok(end3.last!.pots.length > 1, 'unequal all-in stacks create a side pot');
-  const [short, middle] = end2.seats.flatMap((seat) => seat ? [seat.stack] : []).sort((a, b) => a - b);
-  assert.deepEqual(end3.last!.pots.map((pot) => pot.amount), [3 * short, 2 * (middle - short)],
-    'the largest stack gets its uncalled excess back');
-  assert.equal(end3.seats.reduce((sum, seat) => sum + (seat?.stack ?? 0), 0), total);
-  totals.push(total);
-
-  // Rebuy every busted seat through the Table master UI, then finish with one more hand.
-  await button(host, 'Table master').click();
-  await button(host, 'Players').click();
-  const busted = end3.seats.flatMap((seat) => seat && seat.stack === 0 && !seat.hand ? [seat.userId] : []);
-  for (const userId of busted) {
-    const form = host.getByRole('form', { name: 'Give chips' });
-    await form.getByLabel('Player', { exact: true }).selectOption(userId);
-    await form.getByLabel('Chips (chip units)', { exact: true }).fill('200');
-    await form.getByRole('checkbox', { name: 'I confirm this external chip issuance.' }).check();
-    await form.getByRole('button', { name: 'Give chips', exact: true }).click();
-    await waitUntil(async () => (await read()).seats.some((seat) => seat?.userId === userId && seat.stack === 200) ? true : null, `rebuy ${userId}`);
-    total += 200;
-  }
-  await host.keyboard.press('Escape');
-  await advance();
-  await waitUntil(async () => { const s = await read(); return s.hand?.id === 4 ? s : null; }, 'hand 4');
-  while (true) {
-    const state = await read();
-    if (!state.hand) break;
-    if (state.hand.toAct === null) { await new Promise((resolve) => setTimeout(resolve, 60)); continue; }
-    const turn = await actor();
-    await checkOrCall(turn.page, turn.options);
-  }
-  const end4 = await waitUntil(async () => { const s = await read(); return s.hand === null && s.last?.id === 4 ? s : null; }, 'hand 4 end');
-  assert.equal(end4.seats.reduce((sum, seat) => sum + (seat?.stack ?? 0), 0), total);
-  assert.deepEqual(totals, [920], 'the side-pot hand conserves every chip');
-
-  // The mobile result stage stays clear of seats and controls, and compacts into a container query at 320px.
-  await settle(guest);
-  const resultOverlap = () => guest.evaluate(() => {
-    const overlap = (a: DOMRect, b: DOMRect) => a.width > 0 && b.width > 0 && a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1;
-    const targets = [...document.querySelectorAll('.board-result, .community-cards, .showdown-hand, .next-hand, .hand-recap-shell, .board-status')];
-    const found: string[] = [];
-    for (const seat of document.querySelectorAll('.seat:not(.empty)')) for (const target of targets) {
-      if (overlap(seat.getBoundingClientRect(), target.getBoundingClientRect())) found.push(`${(seat as HTMLElement).dataset.position}->${target.className}`);
+    // Hand 3: all-in with unequal stacks produces a side pot and runs out the board.
+    await waitUntil(async () => {
+      const s = await read();
+      return s.hand?.id === 3 ? s : null;
+    }, 'hand 3');
+    while (true) {
+      const state = await read();
+      if (!state.hand) break;
+      if (state.hand.toAct === null) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        continue;
+      }
+      const turn = await actor();
+      await allIn(turn.page);
     }
-    return found;
-  });
-  assert.deepEqual(await resultOverlap(), [], 'result stage clears seats at 390px');
-  await guest.screenshot({ path: join(artifacts, 'playthrough-result-mobile.png') });
-  await guest.setViewportSize({ width: 320, height: 640 });
-  await guest.waitForFunction(() => innerWidth === 320);
-  await guest.waitForTimeout(120);
-  assert.deepEqual(await resultOverlap(), [], 'result stage clears seats at 320px');
-  const tray = guest.getByRole('list', { name: 'Shown hands' });
-  await tray.getByRole('listitem').first().waitFor();
-  if (await tray.locator('.showdown-hand.winner').count() === 1) {
-    assert.ok(await tray.evaluate((el) => el.scrollHeight <= el.clientHeight + 1),
-      'all three hands fit without scrolling for a single winner at 320px');
-  }
-  await guest.screenshot({ path: join(artifacts, 'playthrough-result-mobile320.png') });
-  await guest.setViewportSize(mobile);
+    const end3 = await waitUntil(
+      async () => {
+        const s = await read();
+        return s.hand === null && s.last?.id === 3 ? s : null;
+      },
+      'hand 3 end',
+      20_000,
+    );
+    assert.equal(end3.last!.showdown, true);
+    assert.ok(end3.last!.pots.length > 1, 'unequal all-in stacks create a side pot');
+    const [short, middle] = end2.seats.flatMap((seat) => (seat ? [seat.stack] : [])).sort((a, b) => a - b);
+    assert.deepEqual(
+      end3.last!.pots.map((pot) => pot.amount),
+      [3 * short, 2 * (middle - short)],
+      'the largest stack gets its uncalled excess back',
+    );
+    assert.equal(
+      end3.seats.reduce((sum, seat) => sum + (seat?.stack ?? 0), 0),
+      total,
+    );
+    totals.push(total);
 
-  await host.getByRole('link', { name: 'Ledger and hand history' }).click();
-  await host.getByRole('heading', { name: 'Settlement ledger' }).waitFor();
-  for (const id of [1, 2, 3, 4]) await host.locator('summary').filter({ hasText: `Hand ${id} ·` }).waitFor();
-  assert.deepEqual(errors, [], 'no browser console, page, or server errors during the game');
-});
+    // Rebuy every busted seat through the Table master UI, then finish with one more hand.
+    await button(host, 'Table master').click();
+    await button(host, 'Players').click();
+    const busted = end3.seats.flatMap((seat) => (seat && seat.stack === 0 && !seat.hand ? [seat.userId] : []));
+    for (const userId of busted) {
+      const form = host.getByRole('form', { name: 'Give chips' });
+      await form.getByLabel('Player', { exact: true }).selectOption(userId);
+      await form.getByLabel('Chips (chip units)', { exact: true }).fill('200');
+      await form.getByRole('checkbox', { name: 'I confirm this external chip issuance.' }).check();
+      await form.getByRole('button', { name: 'Give chips', exact: true }).click();
+      await waitUntil(
+        async () => ((await read()).seats.some((seat) => seat?.userId === userId && seat.stack === 200) ? true : null),
+        `rebuy ${userId}`,
+      );
+      total += 200;
+    }
+    await host.keyboard.press('Escape');
+    await advance();
+    await waitUntil(async () => {
+      const s = await read();
+      return s.hand?.id === 4 ? s : null;
+    }, 'hand 4');
+    while (true) {
+      const state = await read();
+      if (!state.hand) break;
+      if (state.hand.toAct === null) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        continue;
+      }
+      const turn = await actor();
+      await checkOrCall(turn.page, turn.options);
+    }
+    const end4 = await waitUntil(async () => {
+      const s = await read();
+      return s.hand === null && s.last?.id === 4 ? s : null;
+    }, 'hand 4 end');
+    assert.equal(
+      end4.seats.reduce((sum, seat) => sum + (seat?.stack ?? 0), 0),
+      total,
+    );
+    assert.deepEqual(totals, [920], 'the side-pot hand conserves every chip');
+
+    // The mobile result stage stays clear of seats and controls, and compacts into a container query at 320px.
+    await settle(guest);
+    const resultOverlap = () =>
+      guest.evaluate(() => {
+        const overlap = (a: DOMRect, b: DOMRect) =>
+          a.width > 0 &&
+          b.width > 0 &&
+          a.left < b.right - 1 &&
+          a.right > b.left + 1 &&
+          a.top < b.bottom - 1 &&
+          a.bottom > b.top + 1;
+        const targets = [
+          ...document.querySelectorAll(
+            '.board-result, .community-cards, .showdown-hand, .next-hand, .hand-recap-shell, .board-status',
+          ),
+        ];
+        const found: string[] = [];
+        for (const seat of document.querySelectorAll('.seat:not(.empty)'))
+          for (const target of targets) {
+            if (overlap(seat.getBoundingClientRect(), target.getBoundingClientRect()))
+              found.push(`${(seat as HTMLElement).dataset.position}->${target.className}`);
+          }
+        return found;
+      });
+    assert.deepEqual(await resultOverlap(), [], 'result stage clears seats at 390px');
+    await guest.screenshot({ path: join(artifacts, 'playthrough-result-mobile.png') });
+    await guest.setViewportSize({ width: 320, height: 640 });
+    await guest.waitForFunction(() => innerWidth === 320);
+    await guest.waitForTimeout(120);
+    assert.deepEqual(await resultOverlap(), [], 'result stage clears seats at 320px');
+    const tray = guest.getByRole('list', { name: 'Shown hands' });
+    await tray.getByRole('listitem').first().waitFor();
+    if ((await tray.locator('.showdown-hand.winner').count()) === 1) {
+      assert.ok(
+        await tray.evaluate((el) => el.scrollHeight <= el.clientHeight + 1),
+        'all three hands fit without scrolling for a single winner at 320px',
+      );
+    }
+    await guest.screenshot({ path: join(artifacts, 'playthrough-result-mobile320.png') });
+    await guest.setViewportSize(mobile);
+
+    await host.getByRole('link', { name: 'Ledger and hand history' }).click();
+    await host.getByRole('heading', { name: 'Settlement ledger' }).waitFor();
+    for (const id of [1, 2, 3, 4])
+      await host
+        .locator('summary')
+        .filter({ hasText: `Hand ${id} ·` })
+        .waitFor();
+    assert.deepEqual(errors, [], 'no browser console, page, or server errors during the game');
+  },
+);
 
 test('History and Lobby honor the default-on Menu clicks setting and master mute', async (t) => {
   const host = await profile(t, '1001', { width: 1180, height: 820 });
@@ -1487,7 +1855,9 @@ test('History and Lobby honor the default-on Menu clicks setting and master mute
   const motion = host.getByRole('checkbox', { name: /^Ambient motion/ });
   assert.ok(await motion.isChecked());
   await menuClicks.scrollIntoViewIfNeeded();
-  await host.getByRole('dialog', { name: 'Customize table' }).screenshot({ path: join(artifacts, 'customize-menu-clicks.png') });
+  await host
+    .getByRole('dialog', { name: 'Customize table' })
+    .screenshot({ path: join(artifacts, 'customize-menu-clicks.png') });
 
   const peer = await host.context().newPage();
   await peer.goto(tableUrl);
@@ -1544,7 +1914,8 @@ test('turn time changed during a hand applies from the next turn', async (t) => 
   await approveGuestIn(host, guest, invite, 'Chips', '1000', '0');
   await button(host, 'Start game').click();
   const opening = await openingHand(host);
-  const read = async (): Promise<Snapshot> => (await (await host.request.get(`${stack.origin}/api${tablePath}`)).json()) as Snapshot;
+  const read = async (): Promise<Snapshot> =>
+    (await (await host.request.get(`${stack.origin}/api${tablePath}`)).json()) as Snapshot;
   await button(host, 'Table master').click();
   await button(host, 'Settings').click();
   const turnTime = host.getByRole('region', { name: 'Turn time' });
@@ -1588,14 +1959,25 @@ test('bet stacks stay visible during a street and sweep into the pot when it end
   if (await call.count()) await call.click();
   else await button(first, 'Check').click();
   await host.waitForTimeout(250);
-  assert.equal(await host.locator('.table-bet-stack').count(), 2, 'both stacks remain in front of players after the first action');
-  assert.ok(await host.locator('.table-bet-stack').evaluateAll((nodes) =>
-    nodes.every((node) => Number(getComputedStyle(node).opacity) > 0.9)), 'the stacks stay visible while the street is live');
+  assert.equal(
+    await host.locator('.table-bet-stack').count(),
+    2,
+    'both stacks remain in front of players after the first action',
+  );
+  assert.ok(
+    await host
+      .locator('.table-bet-stack')
+      .evaluateAll((nodes) => nodes.every((node) => Number(getComputedStyle(node).opacity) > 0.9)),
+    'the stacks stay visible while the street is live',
+  );
   const other = pages[opening.toAct === 1 ? 1 : 0];
   const check = other.getByRole('button', { name: 'Check', exact: true });
   const sweep = host.locator('.chip-fly.sweep').first();
   await Promise.all([sweep.waitFor({ state: 'attached' }), check.click()]);
-  assert.ok(await host.locator('.chip-fly.sweep .chip-disc').count() > 0, 'the ending street visibly sweeps chips toward the pot');
+  assert.ok(
+    (await host.locator('.chip-fly.sweep .chip-disc').count()) > 0,
+    'the ending street visibly sweeps chips toward the pot',
+  );
   await host.getByText('Flop · Hand 1', { exact: true }).waitFor();
   await host.screenshot({ path: join(artifacts, 'bet-stack-sweep-desktop.png') });
 });

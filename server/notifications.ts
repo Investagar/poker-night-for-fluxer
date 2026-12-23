@@ -45,7 +45,8 @@ export class Notifications {
       const table = this.db.prepare('SELECT host_id, closed_at FROM tables WHERE id = ?').get(tableId);
       if (!table) throw new Problem(404, 'not-found', 'Table not found.');
       if (table.host_id !== actorId) throw new Problem(403, 'host-only', 'Only the host can post to Fluxer.');
-      const prior = this.db.prepare('SELECT * FROM notifications WHERE table_id = ? AND actor_id = ? AND command_id = ?')
+      const prior = this.db
+        .prepare('SELECT * FROM notifications WHERE table_id = ? AND actor_id = ? AND command_id = ?')
         .get(tableId, actorId, request.id) as PostRow | undefined;
       if (prior) {
         if (prior.kind !== request.type || prior.invite_hash !== inviteHash) {
@@ -54,20 +55,32 @@ export class Notifications {
         return { prior };
       }
       if (inviteHash !== null && (table.closed_at !== null || !this.activeInvite(tableId, inviteHash))) {
-        throw new Problem(409, 'invite-invalid', 'Only the current invite can be posted. Replace or copy the current link first.');
+        throw new Problem(
+          409,
+          'invite-invalid',
+          'Only the current invite can be posted. Replace or copy the current link first.',
+        );
       }
       // Require a live receipt, but keep trailing voids inside the committed summary cutoff.
-      const ledgerThrough = request.type === 'settlement'
-        ? this.db.prepare(`SELECT max(id) AS id FROM ledger_entries WHERE table_id = ?
-            AND EXISTS (SELECT 1 FROM ledger_entries e WHERE e.table_id = ? AND ${effectiveReceipt('e')})`)
-          .get(tableId, tableId)?.id ?? null
-        : null;
+      const ledgerThrough =
+        request.type === 'settlement'
+          ? (this.db
+              .prepare(
+                `SELECT max(id) AS id FROM ledger_entries WHERE table_id = ?
+            AND EXISTS (SELECT 1 FROM ledger_entries e WHERE e.table_id = ? AND ${effectiveReceipt('e')})`,
+              )
+              .get(tableId, tableId)?.id ?? null)
+          : null;
       if (request.type === 'settlement' && ledgerThrough === null) {
         throw new Problem(409, 'no-settlements', 'There are no settlements to summarize.');
       }
       const id = randomBytes(16).toString('hex');
-      this.db.prepare(`INSERT INTO notifications (id, table_id, actor_id, command_id, kind, channel_id, invite_hash, ledger_through, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, tableId, actorId, request.id, request.type, channel, inviteHash, ledgerThrough, this.now());
+      this.db
+        .prepare(
+          `INSERT INTO notifications (id, table_id, actor_id, command_id, kind, channel_id, invite_hash, ledger_through, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(id, tableId, actorId, request.id, request.type, channel, inviteHash, ledgerThrough, this.now());
       return { id };
     });
     if (accepted.prior) return response(accepted.prior);
@@ -87,25 +100,36 @@ export class Notifications {
   }
 
   private activeInvite(tableId: string, hash: string): boolean {
-    return Boolean(this.db.prepare('SELECT 1 FROM invites WHERE table_id = ? AND token_hash = ? AND revoked_at IS NULL').get(tableId, hash));
+    return Boolean(
+      this.db
+        .prepare('SELECT 1 FROM invites WHERE table_id = ? AND token_hash = ? AND revoked_at IS NULL')
+        .get(tableId, hash),
+    );
   }
 
   private content(row: PostRow, request: NotificationRequest): string | null {
     if (row.kind === 'invite') {
       // The plaintext link exists only in this request. The committed hash must still be current after the channel check.
-      if (request.type !== 'invite' || !row.invite_hash || !this.activeInvite(row.table_id, row.invite_hash)) return null;
+      if (request.type !== 'invite' || !row.invite_hash || !this.activeInvite(row.table_id, row.invite_hash))
+        return null;
       return `Join a private Poker Night table: ${this.config.publicOrigin}/join/${row.table_id}#${request.token}`;
     }
-    const amounts = this.db.prepare(`SELECT currency,
+    const amounts = this.db
+      .prepare(
+        `SELECT currency,
         sum(CASE WHEN e.kind != 'cash-out' THEN e.amount_minor ELSE 0 END) AS in_minor,
         sum(CASE WHEN e.kind = 'cash-out' THEN e.amount_minor ELSE 0 END) AS out_minor
       FROM ledger_entries e
       WHERE e.table_id = ? AND e.id <= ?
         AND ${effectiveReceipt('e', '?')}
-      GROUP BY currency`).get(row.table_id, row.ledger_through, row.ledger_through);
+      GROUP BY currency`,
+      )
+      .get(row.table_id, row.ledger_through, row.ledger_through);
     if (!amounts) return null;
     const { currency, in_minor: totalIn, out_minor: totalOut } = amounts;
-    return `Poker Night settlement summary (${currency} minor units): in ${totalIn}, out ${totalOut}, net ${Number(totalOut) - Number(totalIn)}.\n` +
-      `Recorded external settlements only. No payments were moved. ${this.config.publicOrigin}/history/${row.table_id}`;
+    return (
+      `Poker Night settlement summary (${currency} minor units): in ${totalIn}, out ${totalOut}, net ${Number(totalOut) - Number(totalIn)}.\n` +
+      `Recorded external settlements only. No payments were moved. ${this.config.publicOrigin}/history/${row.table_id}`
+    );
   }
 }

@@ -34,13 +34,21 @@ test('a full sign-in creates a hashed, persistent session and drops OAuth tokens
   assert.equal(result.headers.location, '/');
   const token = cookieValue(result.headers['set-cookie'], 'pokerbot-local')!;
   assert.ok(token);
-  assert.match(([] as string[]).concat(result.headers['set-cookie'] as string).join(), /pokerbot-local=[^;]+; Max-Age=28800; Path=\/; HttpOnly; SameSite=Lax/);
+  assert.match(
+    ([] as string[]).concat(result.headers['set-cookie'] as string).join(),
+    /pokerbot-local=[^;]+; Max-Age=28800; Path=\/; HttpOnly; SameSite=Lax/,
+  );
   const session = await request(h, 'GET', '/api/session', `pokerbot-local=${token}`);
   assert.deepEqual(session.json(), { user: { id: '1001', name: 'Player 1', avatar: null } });
 
-  const hashes = h.db.prepare('SELECT id_hash FROM sessions').all().map((row) => row.id_hash);
+  const hashes = h.db
+    .prepare('SELECT id_hash FROM sessions')
+    .all()
+    .map((row) => row.id_hash);
   assert.ok(hashes.length >= 1 && !hashes.includes(token));
-  const dump = JSON.stringify(['users', 'sessions', 'tables', 'invites', 'seats'].map((t) => h.db.prepare(`SELECT * FROM ${t}`).all()));
+  const dump = JSON.stringify(
+    ['users', 'sessions', 'tables', 'invites', 'seats'].map((t) => h.db.prepare(`SELECT * FROM ${t}`).all()),
+  );
   assert.ok(h.fake.tokens.size > 0);
   for (const accessToken of h.fake.tokens.keys()) assert.ok(!dump.includes(accessToken));
 });
@@ -61,16 +69,25 @@ test('the OAuth token exchange refuses redirects and can still sign in on a fres
 });
 
 test('the secure cookie is __Host- prefixed and Secure', () => {
-  const config = loadConfig(env('https://chat.example.com', ':memory:', { PUBLIC_ORIGIN: 'https://poker.example.com' }));
+  const config = loadConfig(
+    env('https://chat.example.com', ':memory:', { PUBLIC_ORIGIN: 'https://poker.example.com' }),
+  );
   const auth = new Auth(config, h.db, new Fluxer(config), Date.now);
   assert.equal(auth.cookie, '__Host-pokerbot');
-  assert.equal(auth.cookieHeader(auth.cookie, 'x', 60), '__Host-pokerbot=x; Max-Age=60; Path=/; HttpOnly; SameSite=Lax; Secure');
+  assert.equal(
+    auth.cookieHeader(auth.cookie, 'x', 60),
+    '__Host-pokerbot=x; Max-Age=60; Path=/; HttpOnly; SameSite=Lax; Secure',
+  );
 });
 
 test('mismatched state is rejected without a session', async () => {
   const { flow, target } = await callback(h, '1002');
   target.searchParams.set('state', 'A'.repeat(43));
-  const result = await h.app.inject({ method: 'GET', url: target.pathname + target.search, headers: { cookie: `pokerbot-local-login=${flow}` } });
+  const result = await h.app.inject({
+    method: 'GET',
+    url: target.pathname + target.search,
+    headers: { cookie: `pokerbot-local-login=${flow}` },
+  });
   assert.equal(result.headers.location, '/?auth=expired');
   assert.equal(cookieValue(result.headers['set-cookie'], 'pokerbot-local'), undefined);
   const missing = await h.app.inject({ method: 'GET', url: target.pathname + target.search });
@@ -99,7 +116,11 @@ test('a state can only be used once', async () => {
 
 test('bot, system, and non-member accounts get no session', async () => {
   h.fake.users.set('2003', { id: '2003', username: 'system', system: true });
-  for (const [id, state] of [['2001', 'bot'], ['2003', 'bot'], ['2002', 'not-member']]) {
+  for (const [id, state] of [
+    ['2001', 'bot'],
+    ['2003', 'bot'],
+    ['2002', 'not-member'],
+  ]) {
     const result = await (await callback(h, id)).response();
     assert.equal(result.headers.location, `/?auth=${state}`, id);
     assert.equal(cookieValue(result.headers['set-cookie'], 'pokerbot-local'), undefined);
@@ -153,7 +174,11 @@ test('a confirmed non-member loses every session', async () => {
 
 test('logout requires the page origin and deletes the session', async () => {
   const cookie = await signIn(h, '1006');
-  const foreign = await h.app.inject({ method: 'POST', url: '/auth/logout', headers: { cookie, origin: 'https://evil.example' } });
+  const foreign = await h.app.inject({
+    method: 'POST',
+    url: '/auth/logout',
+    headers: { cookie, origin: 'https://evil.example' },
+  });
   assert.equal(foreign.statusCode, 403);
   const noOrigin = await h.app.inject({ method: 'POST', url: '/auth/logout', headers: { cookie } });
   assert.equal(noOrigin.statusCode, 403);
@@ -175,11 +200,17 @@ test('auth routes are rate limited per client address with Retry-After', async (
   const limited = await harness();
   try {
     const login = (remoteAddress: string) => limited.app.inject({ method: 'GET', url: '/auth/login', remoteAddress });
-    for (let i = 0; i < 30; i += 1) assert.match(String((await login('203.0.113.9')).headers.location), /oauth2\/authorize/);
+    for (let i = 0; i < 30; i += 1)
+      assert.match(String((await login('203.0.113.9')).headers.location), /oauth2\/authorize/);
     const blocked = await login('203.0.113.9');
     assert.equal(blocked.headers.location, '/?auth=busy', 'navigations land on the page notice');
     assert.ok(Number(blocked.headers['retry-after']) >= 1);
-    const logout = await limited.app.inject({ method: 'POST', url: '/auth/logout', remoteAddress: '203.0.113.9', headers: { origin: 'http://localhost:5173' } });
+    const logout = await limited.app.inject({
+      method: 'POST',
+      url: '/auth/logout',
+      remoteAddress: '203.0.113.9',
+      headers: { origin: 'http://localhost:5173' },
+    });
     assert.equal(logout.statusCode, 429);
     assert.ok(Number(logout.headers['retry-after']) >= 1);
     assert.match(String((await login('203.0.113.10')).headers.location), /oauth2\/authorize/);

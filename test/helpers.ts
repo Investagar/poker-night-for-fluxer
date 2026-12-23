@@ -55,14 +55,28 @@ interface HarnessOptions {
 }
 
 export async function harness(options: HarnessOptions = {}): Promise<Harness> {
-  const fake = options.fake ?? new FakeFluxer([...people, { id: '2001', username: 'robot', bot: true }, { id: '2002', username: 'outsider', member: false }]);
+  const fake =
+    options.fake ??
+    new FakeFluxer([
+      ...people,
+      { id: '2001', username: 'robot', bot: true },
+      { id: '2002', username: 'outsider', member: false },
+    ]);
   if (!fake.origin) await fake.start();
   const dir = options.dir ?? mkdtempSync(join(tmpdir(), 'pokerbot-test-'));
   const dbPath = join(dir, 'pokerbot.sqlite');
   const clock = options.clock ?? { now: Date.now() };
   const config = loadConfig(env(fake.origin, dbPath, options.env));
   const db = openDatabase(dbPath);
-  const built = await buildApp({ config, db, now: () => clock.now, logger: false, deck: options.deck, dealer: options.dealer, hostGraceMs: options.hostGraceMs });
+  const built = await buildApp({
+    config,
+    db,
+    now: () => clock.now,
+    logger: false,
+    deck: options.deck,
+    dealer: options.dealer,
+    hostGraceMs: options.hostGraceMs,
+  });
   await built.fluxer.discover();
   const h: Harness = {
     ...built,
@@ -103,12 +117,21 @@ export async function callback(h: Harness, userId: string) {
   const remoteAddress = `198.18.${addresses >> 8}.${addresses & 255}`;
   const login = await h.app.inject({ method: 'GET', url: '/auth/login', remoteAddress });
   const flow = cookieValue(login.headers['set-cookie'], h.auth.flowCookie)!;
-  const authorize = await fetch(login.headers.location as string, { redirect: 'manual', headers: { cookie: `fake_user=${userId}` } });
+  const authorize = await fetch(login.headers.location as string, {
+    redirect: 'manual',
+    headers: { cookie: `fake_user=${userId}` },
+  });
   const target = new URL(authorize.headers.get('location')!);
   return {
     flow,
     target,
-    response: () => h.app.inject({ method: 'GET', url: target.pathname + target.search, remoteAddress, headers: { cookie: `${h.auth.flowCookie}=${flow}` } }),
+    response: () =>
+      h.app.inject({
+        method: 'GET',
+        url: target.pathname + target.search,
+        remoteAddress,
+        headers: { cookie: `${h.auth.flowCookie}=${flow}` },
+      }),
   };
 }
 
@@ -130,7 +153,8 @@ export function request(h: Harness, method: 'GET' | 'POST', url: string, cookie?
 
 export function configureTable(h: Harness, tableId: string, hostId = '1001'): void {
   const ack = h.play.command(hostId, tableId, 'setup-table', {
-    type: 'settings', settings: { displayUnit: 'chips', smallBlind: 5, bigBlind: 10 },
+    type: 'settings',
+    settings: { displayUnit: 'chips', smallBlind: 5, bigBlind: 10 },
   });
   if (!ack.ok) throw new Error(`Table setup failed: ${ack.error}`);
 }
@@ -151,18 +175,31 @@ export class AdmitError extends Error {
  * requestId seats the guest and issues the stack in one command. Returns the granted seat; the ack's failure code
  * surfaces as an AdmitError so tests can assert rejections without losing the code.
  */
-export async function admitGuest(h: Harness, tableId: string, guestId: string, guestCookie: string, token: string,
-  { chips = 1000, amountMinor = 0, currency = 'USD' }: { chips?: number; amountMinor?: number; currency?: string } = {}): Promise<number> {
+export async function admitGuest(
+  h: Harness,
+  tableId: string,
+  guestId: string,
+  guestCookie: string,
+  token: string,
+  { chips = 1000, amountMinor = 0, currency = 'USD' }: { chips?: number; amountMinor?: number; currency?: string } = {},
+): Promise<number> {
   const joined = await request(h, 'POST', `/api/tables/${tableId}/join`, guestCookie, { token });
-  if (joined.statusCode !== 200) throw new AdmitError(joined.json().code ?? 'join-failed', `join failed: ${joined.body}`);
+  if (joined.statusCode !== 200)
+    throw new AdmitError(joined.json().code ?? 'join-failed', `join failed: ${joined.body}`);
   const state = joined.json() as { status: string; requestId?: number };
   if (state.status !== 'waiting' || state.requestId === undefined) {
     if (state.status === 'seated') return h.tables.seatOf(tableId, guestId)!;
     throw new AdmitError(state.status === 'declined' ? 'declined' : 'join-failed', `join did not wait: ${joined.body}`);
   }
   const hostId = String(h.db.prepare('SELECT host_id FROM tables WHERE id = ?').get(tableId)?.host_id);
-  const ack = h.play.command(hostId, tableId, `admit-${(admissions += 1)}`,
-    { type: 'buyin', userId: guestId, amountMinor, currency, chips, requestId: state.requestId });
+  const ack = h.play.command(hostId, tableId, `admit-${(admissions += 1)}`, {
+    type: 'buyin',
+    userId: guestId,
+    amountMinor,
+    currency,
+    chips,
+    requestId: state.requestId,
+  });
   if (!ack.ok) throw new AdmitError(ack.code, `approval failed: ${ack.code}: ${ack.error}`);
   return h.tables.seatOf(tableId, guestId)!;
 }
@@ -229,21 +266,29 @@ export function connect(port: number, tableId: string, headers: Record<string, s
       waiter.resolve(message);
     }
   });
-  ws.addEventListener('open', () => opened.resolve({
-    ws,
-    messages,
-    closed: closed.promise,
-    next(predicate = () => true, timeoutMs = 3000) {
-      const index = messages.findIndex((m, i) => i >= cursor && predicate(m));
-      if (index >= 0) {
-        cursor = index + 1;
-        return Promise.resolve(messages[index]);
-      }
-      const { promise, resolve, reject } = Promise.withResolvers<Message>();
-      const timer = setTimeout(() => reject(new Error('timed out waiting for message')), timeoutMs);
-      waiters.push({ predicate, resolve: (m) => { clearTimeout(timer); resolve(m); } });
-      return promise;
-    },
-  }));
+  ws.addEventListener('open', () =>
+    opened.resolve({
+      ws,
+      messages,
+      closed: closed.promise,
+      next(predicate = () => true, timeoutMs = 3000) {
+        const index = messages.findIndex((m, i) => i >= cursor && predicate(m));
+        if (index >= 0) {
+          cursor = index + 1;
+          return Promise.resolve(messages[index]);
+        }
+        const { promise, resolve, reject } = Promise.withResolvers<Message>();
+        const timer = setTimeout(() => reject(new Error('timed out waiting for message')), timeoutMs);
+        waiters.push({
+          predicate,
+          resolve: (m) => {
+            clearTimeout(timer);
+            resolve(m);
+          },
+        });
+        return promise;
+      },
+    }),
+  );
   return opened.promise;
 }

@@ -24,8 +24,11 @@ export class Hub {
   onError: (error: unknown) => void = () => {};
   onPresence: (tableId: string, connected: Set<string>) => void = () => {};
 
-  constructor(view: (tableId: string, userId: string, connected: Set<string>) => unknown, now: () => number,
-    canView: (connection: Connection) => true | Promise<boolean>) {
+  constructor(
+    view: (tableId: string, userId: string, connected: Set<string>) => unknown,
+    now: () => number,
+    canView: (connection: Connection) => true | Promise<boolean>,
+  ) {
     this.view = view;
     this.now = now;
     this.canView = canView;
@@ -52,7 +55,8 @@ export class Hub {
   stop(): void {
     this.stopping = true;
     clearInterval(this.timer);
-    for (const connections of this.tables.values()) for (const connection of connections) connection.socket.close(1001, 'Server restarting');
+    for (const connections of this.tables.values())
+      for (const connection of connections) connection.socket.close(1001, 'Server restarting');
     this.tables.clear();
   }
 
@@ -61,7 +65,10 @@ export class Hub {
     this.tables.set(connection.tableId, connections);
     const wasConnected = this.connected(connection.tableId).has(connection.userId);
     connections.add(connection);
-    const expiry = setTimeout(() => connection.socket.close(4001, 'signed-out'), Math.max(0, connection.expiresAt - this.now()));
+    const expiry = setTimeout(
+      () => connection.socket.close(4001, 'signed-out'),
+      Math.max(0, connection.expiresAt - this.now()),
+    );
     expiry.unref();
     connection.socket.on('pong', () => {
       connection.alive = true;
@@ -89,7 +96,8 @@ export class Hub {
     const connected = new Set<string>();
     const now = this.now();
     for (const connection of this.tables.get(tableId) ?? []) {
-      if (connection.socket.readyState === connection.socket.OPEN && connection.expiresAt > now) connected.add(connection.userId);
+      if (connection.socket.readyState === connection.socket.OPEN && connection.expiresAt > now)
+        connected.add(connection.userId);
     }
     return connected;
   }
@@ -114,18 +122,20 @@ export class Hub {
     }
     // Coalesce changes during membership I/O and render only the latest authorized state.
     this.pendingSnapshots.add(connection);
-    void allowed.then((ok) => {
-      this.pendingSnapshots.delete(connection);
-      if (ok && this.active(connection)) {
-        const { tableId, userId } = connection;
-        this.send(connection, this.view(tableId, userId, this.connected(tableId)));
-      }
-    }).catch((error: unknown) => {
-      this.pendingSnapshots.delete(connection);
-      if (!this.active(connection)) return;
-      this.onError(error);
-      connection.socket.close(1011, 'internal');
-    });
+    void allowed
+      .then((ok) => {
+        this.pendingSnapshots.delete(connection);
+        if (ok && this.active(connection)) {
+          const { tableId, userId } = connection;
+          this.send(connection, this.view(tableId, userId, this.connected(tableId)));
+        }
+      })
+      .catch((error: unknown) => {
+        this.pendingSnapshots.delete(connection);
+        if (!this.active(connection)) return;
+        this.onError(error);
+        connection.socket.close(1011, 'internal');
+      });
   }
 
   broadcast(tableId: string): void {

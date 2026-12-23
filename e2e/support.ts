@@ -6,7 +6,14 @@ import { type AddressInfo, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { type Browser, type BrowserContext, chromium, type LaunchOptions, type Locator, type Page } from 'playwright-core';
+import {
+  type Browser,
+  type BrowserContext,
+  chromium,
+  type LaunchOptions,
+  type Locator,
+  type Page,
+} from 'playwright-core';
 import type { Snapshot } from '../server/protocol.ts';
 import { FakeFluxer } from '../test/fake-fluxer.ts';
 import { env, people } from '../test/helpers.ts';
@@ -55,10 +62,21 @@ export class Stack {
     await this.fake.start();
     this.port = this.container ? 8080 : await freePort();
     this.origin = `http://127.0.0.1:${this.port}`;
-    this.settings = { ...env(this.fake.apiOrigin, join(this.dir, 'pokerbot.sqlite')), PUBLIC_ORIGIN: this.origin, ...this.extraEnv };
+    this.settings = {
+      ...env(this.fake.apiOrigin, join(this.dir, 'pokerbot.sqlite')),
+      PUBLIC_ORIGIN: this.origin,
+      ...this.extraEnv,
+    };
     if (this.container) {
-      writeFileSync(this.envFile, Object.entries({ ...this.settings, DATABASE_PATH: '/data/pokerbot.sqlite' }).map(([k, v]) => `${k}=${v}`).join('\n'));
-      writeFileSync(this.composeFile, `
+      writeFileSync(
+        this.envFile,
+        Object.entries({ ...this.settings, DATABASE_PATH: '/data/pokerbot.sqlite' })
+          .map(([k, v]) => `${k}=${v}`)
+          .join('\n'),
+      );
+      writeFileSync(
+        this.composeFile,
+        `
 services:
   pokerbot:
     network_mode: host
@@ -66,7 +84,8 @@ services:
     environment:
       HOST: 127.0.0.1
       PORT: "8080"
-`);
+`,
+      );
       this.configured = true;
       this.compose('up', '-d', '--build');
     } else {
@@ -76,12 +95,16 @@ services:
   }
 
   compose(...args: string[]): string {
-    return execFileSync('docker', ['compose', '-f', 'compose.yaml', '-f', this.composeFile, '-p', this.project, ...args], {
-      env: { ...process.env, POKERBOT_ENV_FILE: this.envFile, POKERBOT_HOST_PORT: String(this.port) },
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 600_000,
-    });
+    return execFileSync(
+      'docker',
+      ['compose', '-f', 'compose.yaml', '-f', this.composeFile, '-p', this.project, ...args],
+      {
+        env: { ...process.env, POKERBOT_ENV_FILE: this.envFile, POKERBOT_HOST_PORT: String(this.port) },
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 600_000,
+      },
+    );
   }
 
   private spawn(settings: NodeJS.ProcessEnv): void {
@@ -89,8 +112,12 @@ services:
       env: { ...settings, PORT: String(this.port), PATH: process.env.PATH },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    this.child.stdout!.on('data', (chunk) => { this.log += chunk; });
-    this.child.stderr!.on('data', (chunk) => { this.log += chunk; });
+    this.child.stdout!.on('data', (chunk) => {
+      this.log += chunk;
+    });
+    this.child.stderr!.on('data', (chunk) => {
+      this.log += chunk;
+    });
   }
 
   /** Waits for Fluxer startup and confirms sign-in redirects to the fake authorize URL. */
@@ -100,7 +127,11 @@ services:
         const ready = await fetch(this.origin + '/readyz', { redirect: 'manual' });
         if (ready.ok) {
           const response = await fetch(this.origin + '/auth/login', { redirect: 'manual' });
-          if (response.status === 302 && response.headers.get('location')?.startsWith(this.fake.origin + '/oauth2/authorize?')) return;
+          if (
+            response.status === 302 &&
+            response.headers.get('location')?.startsWith(this.fake.origin + '/oauth2/authorize?')
+          )
+            return;
         }
       } catch {
         // not listening yet
@@ -179,7 +210,12 @@ export async function launch(options: LaunchOptions = {}): Promise<Browser> {
 }
 
 /** A fresh, isolated browser profile signed in to the app as `userId` through the fake Fluxer consent flow. */
-export async function player(browser: Browser, stack: Stack, userId: string, viewport = { width: 1280, height: 900 }): Promise<{ context: BrowserContext; page: Page }> {
+export async function player(
+  browser: Browser,
+  stack: Stack,
+  userId: string,
+  viewport = { width: 1280, height: 900 },
+): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext({ viewport });
   const page = await context.newPage();
   await page.goto(`${stack.fake.origin}/login/${userId}`);
@@ -208,7 +244,12 @@ export async function activate(page: Page, control: Locator): Promise<void> {
 }
 
 /** Complete table setup without funding any seats. */
-export async function chooseTableUnits(host: Page, unit: 'Chips' | 'Money' = 'Chips', small = '5', big = '10'): Promise<void> {
+export async function chooseTableUnits(
+  host: Page,
+  unit: 'Chips' | 'Money' = 'Chips',
+  small = '5',
+  big = '10',
+): Promise<void> {
   const setup = host.getByRole('dialog', { name: 'Choose table units' });
   const option = setup.getByRole('radio', { name: unit === 'Chips' ? /^Chips$/ : /^Money/ });
   await focusWithKeyboard(host, setup.getByRole('radio', { name: 'Chips', exact: true }));
@@ -229,7 +270,13 @@ export async function chooseTableUnits(host: Page, unit: 'Chips' | 'Money' = 'Ch
  * Guest clicks Buy in on the join page; the host approves through the Table master entry list, and the guest
  * reaches the table seat. Covers the signed-in join page through the host approval flow.
  */
-export async function buyInAndWaitForSeat(guest: Page, host: Page, seatIndex = 2, amountMinor = 0, chips = 1000): Promise<void> {
+export async function buyInAndWaitForSeat(
+  guest: Page,
+  host: Page,
+  seatIndex = 2,
+  amountMinor = 0,
+  chips = 1000,
+): Promise<void> {
   await activate(guest, guest.getByRole('button', { name: 'Buy in', exact: true }));
   await guest.getByText(/Buy-in request sent/).waitFor();
   await activate(host, host.getByRole('button', { name: 'Table master', exact: true }));
@@ -249,7 +296,12 @@ export async function buyInAndWaitForSeat(guest: Page, host: Page, seatIndex = 2
   // Close the panel so the next step can reach the table tools again instead of being trapped in the modal.
   await host.keyboard.press('Escape');
   await guest.waitForURL(/\/tables\/[\w-]{22}$/);
-  await guest.getByRole('list', { name: 'Seats' }).getByRole('listitem').nth(seatIndex - 1).getByText('You').waitFor();
+  await guest
+    .getByRole('list', { name: 'Seats' })
+    .getByRole('listitem')
+    .nth(seatIndex - 1)
+    .getByText('You')
+    .waitFor();
 }
 
 /** Read who acts after the server has picked the first dealer and published the opening hand. */
@@ -258,7 +310,7 @@ export async function openingHand(page: Page): Promise<NonNullable<Snapshot['han
   const url = new URL(page.url());
   const response = await page.request.get(`${url.origin}/api${url.pathname}`);
   assert.ok(response.ok());
-  const { hand } = await response.json() as Snapshot;
+  const { hand } = (await response.json()) as Snapshot;
   assert.ok(hand);
   return hand;
 }
@@ -271,7 +323,10 @@ export async function confirmCheckbox(page: Page, label: string): Promise<void> 
 
 /** Focuses a labeled field with the keyboard, selects all, and types a value. */
 export async function keyboardField(page: Page, label: string | RegExp, value: string): Promise<void> {
-  await focusWithKeyboard(page, page.getByLabel(label, { exact: typeof label === 'string' }).and(page.locator(':visible')));
+  await focusWithKeyboard(
+    page,
+    page.getByLabel(label, { exact: typeof label === 'string' }).and(page.locator(':visible')),
+  );
   await page.keyboard.press('Control+a');
   await page.keyboard.type(value);
 }

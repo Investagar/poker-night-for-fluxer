@@ -23,7 +23,8 @@ const ACCEPT_ENCODING = 'gzip, deflate';
 const SUPPRESS_EMBEDS = 1 << 2;
 
 function endpoint(value: unknown, schemes: string[]): string {
-  if (typeof value !== 'string') throw new Problem(503, 'fluxer-unavailable', 'Fluxer returned an invalid service endpoint.');
+  if (typeof value !== 'string')
+    throw new Problem(503, 'fluxer-unavailable', 'Fluxer returned an invalid service endpoint.');
   let url: URL;
   try {
     url = new URL(value);
@@ -43,15 +44,23 @@ function object(value: unknown): Json {
 function instanceBranding(document: Json, origin: string, media: string, schemes: string[]): InstanceBranding {
   const branding = object(object(document.app_public).branding);
   const name = typeof branding.product_name === 'string' ? branding.product_name.trim() : '';
-  const themeColor = typeof branding.theme_color === 'string' && /^#[0-9a-f]{6}$/i.test(branding.theme_color)
-    ? branding.theme_color.toLowerCase() : null;
+  const themeColor =
+    typeof branding.theme_color === 'string' && /^#[0-9a-f]{6}$/i.test(branding.theme_color)
+      ? branding.theme_color.toLowerCase()
+      : null;
   const mediaOrigin = media ? new URL(media).origin : null;
   let logoUrl: string | null = null;
   for (const value of [branding.logo_url, branding.wordmark_url, branding.icon_url, branding.symbol_url]) {
     if (typeof value !== 'string' || !value || value.length > 2048 || /[\s\\]/.test(value)) continue;
     const url = URL.parse(value, origin);
-    if (url && schemes.includes(url.protocol) && !url.username && !url.password && !url.hash
-      && (url.origin === origin || url.origin === mediaOrigin)) {
+    if (
+      url &&
+      schemes.includes(url.protocol) &&
+      !url.username &&
+      !url.password &&
+      !url.hash &&
+      (url.origin === origin || url.origin === mediaOrigin)
+    ) {
       logoUrl = url.href;
       break;
     }
@@ -90,7 +99,8 @@ export class Fluxer {
       headers: { 'accept-encoding': ACCEPT_ENCODING },
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    if (!response.ok) throw new Problem(503, 'fluxer-unavailable', `Fluxer discovery returned HTTP ${response.status}.`);
+    if (!response.ok)
+      throw new Problem(503, 'fluxer-unavailable', `Fluxer discovery returned HTTP ${response.status}.`);
     const document = object(await response.json());
     const endpoints = object(document.endpoints);
     const schemes = this.config.allowInsecureLocal ? ['https:', 'http:'] : ['https:'];
@@ -105,7 +115,8 @@ export class Fluxer {
     if (typeof endpoints.gateway === 'string' && endpoints.gateway) {
       try {
         const url = new URL(endpoints.gateway);
-        if (!gatewaySchemes.includes(url.protocol) || !url.hostname || url.username || url.password || url.hash) throw new Error();
+        if (!gatewaySchemes.includes(url.protocol) || !url.hostname || url.username || url.password || url.hash)
+          throw new Error();
         gateway = endpoints.gateway;
       } catch {
         gateway = '';
@@ -154,10 +165,18 @@ export class Fluxer {
       }
       if (response.status === 404) {
         const { code } = object(await response.json().catch(() => null));
-        throw new Problem(404, code === 'UNKNOWN_MEMBER' ? 'unknown-member' : 'not-found', 'Fluxer community or member was not found.');
+        throw new Problem(
+          404,
+          code === 'UNKNOWN_MEMBER' ? 'unknown-member' : 'not-found',
+          'Fluxer community or member was not found.',
+        );
       }
       if (!response.ok) {
-        throw new Problem(503, 'fluxer-unavailable', 'Fluxer request failed. Check bot permissions and instance availability.');
+        throw new Problem(
+          503,
+          'fluxer-unavailable',
+          'Fluxer request failed. Check bot permissions and instance availability.',
+        );
       }
       try {
         const text = await response.text();
@@ -172,10 +191,13 @@ export class Fluxer {
   async member(userId: string): Promise<Member> {
     let member: Json;
     try {
-      member = object(await this.request('GET', `/guilds/${this.config.guildId}/members/${encodeURIComponent(userId)}`));
+      member = object(
+        await this.request('GET', `/guilds/${this.config.guildId}/members/${encodeURIComponent(userId)}`),
+      );
     } catch (error) {
       if (error instanceof Problem && error.status === 404) {
-        if (error.code === 'unknown-member') throw new Problem(403, 'not-member', 'Join the configured Fluxer community to play.');
+        if (error.code === 'unknown-member')
+          throw new Problem(403, 'not-member', 'Join the configured Fluxer community to play.');
         throw new Problem(503, 'fluxer-unavailable', 'Fluxer could not check membership in the configured community.');
       }
       throw error;
@@ -184,7 +206,8 @@ export class Fluxer {
     if (user.id !== userId) {
       throw new Problem(503, 'fluxer-unavailable', 'Fluxer returned an invalid guild member.');
     }
-    if (user.bot === true || user.system === true) throw new Problem(403, 'not-member', 'Bot and system accounts cannot play.');
+    if (user.bot === true || user.system === true)
+      throw new Problem(403, 'not-member', 'Bot and system accounts cannot play.');
     const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : '');
     const name = (text(member.nick) || text(user.global_name) || text(user.username) || 'Member').slice(0, 64);
     const memberAvatar = text(member.avatar);
@@ -192,7 +215,9 @@ export class Fluxer {
     let avatar: string | null = null;
     if (this.media && hash) {
       const uid = encodeURIComponent(userId);
-      const path = memberAvatar ? `guilds/${encodeURIComponent(this.config.guildId)}/users/${uid}/avatars/` : `avatars/${uid}/`;
+      const path = memberAvatar
+        ? `guilds/${encodeURIComponent(this.config.guildId)}/users/${uid}/avatars/`
+        : `avatars/${uid}/`;
       avatar = `${this.media}/${path}${encodeURIComponent(hash)}.webp?size=64`;
     }
     return { id: userId, name, avatar };
@@ -201,17 +226,23 @@ export class Fluxer {
   async checkPostChannel(id: string): Promise<void> {
     const channel = object(await this.request('GET', `/channels/${encodeURIComponent(id)}`));
     if (channel.guild_id !== this.config.guildId) {
-      throw new Problem(503, 'fluxer-unavailable', 'The configured post channel must belong to the configured community.');
+      throw new Problem(
+        503,
+        'fluxer-unavailable',
+        'The configured post channel must belong to the configured community.',
+      );
     }
   }
 
   async postMessage(id: string, content: string, nonce: string): Promise<string> {
-    const message = object(await this.request('POST', `/channels/${encodeURIComponent(id)}/messages`, {
-      content,
-      nonce,
-      flags: SUPPRESS_EMBEDS,
-      allowed_mentions: { parse: [] },
-    }));
+    const message = object(
+      await this.request('POST', `/channels/${encodeURIComponent(id)}/messages`, {
+        content,
+        nonce,
+        flags: SUPPRESS_EMBEDS,
+        allowed_mentions: { parse: [] },
+      }),
+    );
     if (typeof message.id !== 'string' || !message.id) {
       throw new Problem(503, 'fluxer-unavailable', 'Fluxer did not confirm the message.');
     }
@@ -223,7 +254,8 @@ export class Fluxer {
     if (typeof channel.id !== 'string' || !channel.id) {
       throw new Problem(503, 'fluxer-unavailable', 'Fluxer did not confirm the direct message channel.');
     }
-    if (channel.type !== 1) throw new Problem(503, 'fluxer-unavailable', 'Fluxer returned a non-direct-message channel.');
+    if (channel.type !== 1)
+      throw new Problem(503, 'fluxer-unavailable', 'Fluxer returned a non-direct-message channel.');
     const recipients = Array.isArray(channel.recipients) ? channel.recipients : [];
     if (recipients.length !== 1 || object(recipients[0]).id !== userId) {
       throw new Problem(503, 'fluxer-unavailable', 'Fluxer returned a direct message with an unexpected recipient.');
@@ -253,7 +285,8 @@ export class Fluxer {
       throw new Problem(502, 'signin-failed', 'Fluxer could not complete sign-in.');
     }
     const token = object(await response.json().catch(() => ({}))).access_token;
-    if (!response.ok || typeof token !== 'string' || !token) throw new Problem(502, 'signin-failed', 'Fluxer could not complete sign-in.');
+    if (!response.ok || typeof token !== 'string' || !token)
+      throw new Problem(502, 'signin-failed', 'Fluxer could not complete sign-in.');
     return token;
   }
 

@@ -50,7 +50,8 @@ test('seven-card scores equal the best of all 21 five-card subsets on 200,000 se
   const random = mulberry32(20261126);
   const subsets: number[][] = [];
   for (let skipA = 0; skipA < 7; skipA += 1) {
-    for (let skipB = skipA + 1; skipB < 7; skipB += 1) subsets.push([0, 1, 2, 3, 4, 5, 6].filter((i) => i !== skipA && i !== skipB));
+    for (let skipB = skipA + 1; skipB < 7; skipB += 1)
+      subsets.push([0, 1, 2, 3, 4, 5, 6].filter((i) => i !== skipA && i !== skipB));
   }
   assert.equal(subsets.length, 21);
   const deck = Array.from({ length: 52 }, (_, i) => i);

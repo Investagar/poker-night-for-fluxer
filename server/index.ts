@@ -24,7 +24,9 @@ async function discover(): Promise<void> {
       if (!stopping) bot.start();
       return;
     } catch (error) {
-      app.log.warn(`Fluxer discovery failed: ${error instanceof Error ? error.message : 'unknown error'}; retrying in ${delay / 1000}s`);
+      app.log.warn(
+        `Fluxer discovery failed: ${error instanceof Error ? error.message : 'unknown error'}; retrying in ${delay / 1000}s`,
+      );
       await sleep(delay, undefined, { ref: false });
     }
   }
@@ -33,10 +35,13 @@ async function discover(): Promise<void> {
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {
     stopping = true;
-    void app.close().then(() => db.close()).catch((error: unknown) => {
-      app.log.error(error);
-      process.exitCode = 1;
-    });
+    void app
+      .close()
+      .then(() => db.close())
+      .catch((error: unknown) => {
+        app.log.error(error);
+        process.exitCode = 1;
+      });
   });
 }
 

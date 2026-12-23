@@ -37,11 +37,18 @@ function trusted(address: string, proxies: BlockList): boolean {
 }
 
 /** Client address for rate limiting: forwarded hops are trusted only from configured proxy peers; IPv6 is grouped by /64. */
-export function clientAddress(peer: string | undefined, forwarded: string | string[] | undefined, proxies: BlockList): string {
+export function clientAddress(
+  peer: string | undefined,
+  forwarded: string | string[] | undefined,
+  proxies: BlockList,
+): string {
   let address = normalize(peer ?? 'unknown');
-  const header = Array.isArray(forwarded) ? forwarded.join(',') : forwarded ?? '';
+  const header = Array.isArray(forwarded) ? forwarded.join(',') : (forwarded ?? '');
   if (trusted(address, proxies) && header.length <= 1024) {
-    const chain = header.split(',').map((part) => normalize(part.trim())).filter(Boolean);
+    const chain = header
+      .split(',')
+      .map((part) => normalize(part.trim()))
+      .filter(Boolean);
     if (chain.length <= 16 && chain.every((part) => isIP(part))) {
       for (let i = chain.length - 1; i >= 0 && trusted(address, proxies); i -= 1) address = chain[i];
     }

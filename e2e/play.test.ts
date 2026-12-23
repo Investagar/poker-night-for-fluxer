@@ -5,9 +5,21 @@ import type { Page } from 'playwright-core';
 import { parseCard } from '../server/game/cards.ts';
 import { describe, evaluate } from '../server/game/evaluate.ts';
 import type { Snapshot } from '../server/protocol.ts';
-import { activate, artifacts, buyInAndWaitForSeat, chooseTableUnits, confirmCheckbox, focusWithKeyboard, launch, player, signIn, Stack } from './support.ts';
+import {
+  activate,
+  artifacts,
+  buyInAndWaitForSeat,
+  chooseTableUnits,
+  confirmCheckbox,
+  focusWithKeyboard,
+  launch,
+  player,
+  signIn,
+  Stack,
+} from './support.ts';
 
-const button = (page: Page, name: string | RegExp) => page.getByRole('button', { name, exact: typeof name === 'string' });
+const button = (page: Page, name: string | RegExp) =>
+  page.getByRole('button', { name, exact: typeof name === 'string' });
 
 function recordSnapshots(page: Page, snapshots: Snapshot[]): void {
   page.on('websocket', (socket) => {
@@ -26,14 +38,20 @@ function cardsIn(value: unknown): string[] {
 }
 
 const mobile = { width: 390, height: 844 };
-const seat = (page: Page, n: number) => page.getByRole('list', { name: 'Seats' }).getByRole('listitem').nth(n - 1);
+const seat = (page: Page, n: number) =>
+  page
+    .getByRole('list', { name: 'Seats' })
+    .getByRole('listitem')
+    .nth(n - 1);
 const yourHand = (page: Page) => page.getByRole('status', { name: 'Your hand', exact: true });
 
 async function expectHandLabel(page: Page, frame: Snapshot): Promise<void> {
   assert.ok(frame.hand);
   const cards = [...frame.you.cards, ...frame.hand.board].map(parseCard);
   const label = describe(evaluate(cards));
-  await yourHand(page).and(page.getByText(label, { exact: true })).waitFor();
+  await yourHand(page)
+    .and(page.getByText(label, { exact: true }))
+    .waitFor();
 }
 
 test('keyboard-only mobile play: private cards, reconnect facing a raise, restart and showdown', async (t) => {
@@ -71,7 +89,10 @@ test('keyboard-only mobile play: private cards, reconnect facing a raise, restar
   await confirmCheckbox(host, 'I confirm this external chip issuance.');
   await activate(host, button(host, 'Give chips'));
   await host.keyboard.press('Escape');
-  for (const [page, seatIndex] of [[guest.page, 2], [third, 3]] as const) {
+  for (const [page, seatIndex] of [
+    [guest.page, 2],
+    [third, 3],
+  ] as const) {
     await page.goto(invite);
     await signIn(page);
     await buyInAndWaitForSeat(page, host, seatIndex);
@@ -79,13 +100,21 @@ test('keyboard-only mobile play: private cards, reconnect facing a raise, restar
   // Approval issued each guest the settings' stack, so both seats are already funded.
   assert.equal(await yourHand(host).count(), 0, 'no hand label before cards are dealt');
   await activate(host, button(host, 'Start game'));
-  for (const [page, frames] of [[host, hostFrames], [guest.page, guestFrames], [third, thirdFrames]] as const) {
+  for (const [page, frames] of [
+    [host, hostFrames],
+    [guest.page, guestFrames],
+    [third, thirdFrames],
+  ] as const) {
     await page.getByLabel('Your cards', { exact: true }).getByRole('listitem').nth(1).waitFor();
     await expectHandLabel(page, frames.find((f) => f.hand?.id === 1)!);
   }
   const deal = (frames: Snapshot[]) => frames.find((f) => f.hand?.id === 1)!;
   assert.equal(deal(hostFrames).settings.turnSeconds, 60);
-  const order = [{ page: host, frames: hostFrames }, { page: guest.page, frames: guestFrames }, { page: third, frames: thirdFrames }];
+  const order = [
+    { page: host, frames: hostFrames },
+    { page: guest.page, frames: guestFrames },
+    { page: third, frames: thirdFrames },
+  ];
   const firstSeat = deal(hostFrames).hand!.toAct!;
   const first = order[firstSeat - 1];
   const facing = order[firstSeat % 3];
@@ -101,11 +130,19 @@ test('keyboard-only mobile play: private cards, reconnect facing a raise, restar
     assert.deepEqual(cardsIn(initial), initial.you.cards, `seat ${initial.you.seat} sees only its own hole cards`);
   }
   const arena = acting.locator('.table-arena');
-  assert.deepEqual(await arena.locator('.seat .seat-cards').evaluateAll((groups) =>
-    groups.map((group) => group.querySelectorAll('.card-back').length)), [2, 2, 2]);
+  assert.deepEqual(
+    await arena
+      .locator('.seat .seat-cards')
+      .evaluateAll((groups) => groups.map((group) => group.querySelectorAll('.card-back').length)),
+    [2, 2, 2],
+  );
   assert.ok(await facing.page.locator('.table-arena.dimmed').isVisible());
   assert.equal(await button(guest.page, 'Table master').count(), 0);
-  assert.equal(await acting.getByRole('spinbutton', { name: 'Raise to' }).count(), 0, 'the default dock has no sizing field');
+  assert.equal(
+    await acting.getByRole('spinbutton', { name: 'Raise to' }).count(),
+    0,
+    'the default dock has no sizing field',
+  );
   for (const viewport of [{ width: 1120, height: 840 }, { width: 320, height: 640 }, mobile]) {
     await acting.setViewportSize(viewport);
     const arena = acting.locator('.table-arena');
@@ -117,18 +154,33 @@ test('keyboard-only mobile play: private cards, reconnect facing a raise, restar
       [arena, board, cards, actions, seats].map((part) => part.boundingBox()),
     );
     assert.ok(arenaBox && boardBox && cardsBox && actionsBox && seatsBox);
-    assert.ok(boardBox.y <= cardsBox.y && cardsBox.y + cardsBox.height <= boardBox.y + boardBox.height + 1,
-      `private cards sit on the board at ${viewport.width}px`);
-    assert.ok(boardBox.y + boardBox.height <= actionsBox.y, `betting controls sit below the board at ${viewport.width}px`);
-    assert.ok(actionsBox.y + actionsBox.height <= arenaBox.y + arenaBox.height + 1,
-      `betting controls stay on the felt at ${viewport.width}px`);
-    assert.ok(Math.abs(seatsBox.y - arenaBox.y) <= 1 && Math.abs(seatsBox.height - arenaBox.height) <= 1,
-      'seats remain positioned around the arena instead of becoming a second list');
+    assert.ok(
+      boardBox.y <= cardsBox.y && cardsBox.y + cardsBox.height <= boardBox.y + boardBox.height + 1,
+      `private cards sit on the board at ${viewport.width}px`,
+    );
+    assert.ok(
+      boardBox.y + boardBox.height <= actionsBox.y,
+      `betting controls sit below the board at ${viewport.width}px`,
+    );
+    assert.ok(
+      actionsBox.y + actionsBox.height <= arenaBox.y + arenaBox.height + 1,
+      `betting controls stay on the felt at ${viewport.width}px`,
+    );
+    assert.ok(
+      Math.abs(seatsBox.y - arenaBox.y) <= 1 && Math.abs(seatsBox.height - arenaBox.height) <= 1,
+      'seats remain positioned around the arena instead of becoming a second list',
+    );
     const pageSize = await acting.evaluate(() => ({ scrollY, scrollWidth: document.documentElement.scrollWidth }));
-    assert.ok(actionsBox.y + actionsBox.height + pageSize.scrollY <= viewport.height - 24,
-      `betting sits above the bottom edge at ${viewport.width}px`);
-    assert.ok(await seats.locator('.seat-stack').evaluateAll((nodes) => nodes.every((node) => node.scrollWidth <= node.clientWidth)),
-      `chip balances are readable at ${viewport.width}px`);
+    assert.ok(
+      actionsBox.y + actionsBox.height + pageSize.scrollY <= viewport.height - 24,
+      `betting sits above the bottom edge at ${viewport.width}px`,
+    );
+    assert.ok(
+      await seats
+        .locator('.seat-stack')
+        .evaluateAll((nodes) => nodes.every((node) => node.scrollWidth <= node.clientWidth)),
+      `chip balances are readable at ${viewport.width}px`,
+    );
     assert.ok(pageSize.scrollWidth <= viewport.width, 'no horizontal overflow');
   }
   await acting.screenshot({ path: join(artifacts, 'table-mobile-playing.png'), fullPage: true });
@@ -157,7 +209,9 @@ test('keyboard-only mobile play: private cards, reconnect facing a raise, restar
   const tableUrl = facing.page.url();
   const context = facing.page.context();
   await facing.page.close();
-  await seat(acting, facingSeat).getByText(/offline|away/i).waitFor();
+  await seat(acting, facingSeat)
+    .getByText(/offline|away/i)
+    .waitFor();
   facing.page = await context.newPage();
   recordSnapshots(facing.page, facing.frames);
   await facing.page.goto(tableUrl);
@@ -189,10 +243,15 @@ test('keyboard-only mobile play: private cards, reconnect facing a raise, restar
   await folding.page.getByRole('heading', { name: 'Sign in to play' }).waitFor();
   for (const boardSize of [3, 4, 5]) {
     for (const { page, frames } of [first, facing]) {
-      await page.getByRole('list', { name: 'Board', exact: true }).getByRole('listitem').nth(boardSize - 1).waitFor();
+      await page
+        .getByRole('list', { name: 'Board', exact: true })
+        .getByRole('listitem')
+        .nth(boardSize - 1)
+        .waitFor();
       await expectHandLabel(page, frames.findLast((frame) => frame.hand?.board.length === boardSize)!);
     }
-    if (boardSize === 5) await acting.screenshot({ path: join(artifacts, 'table-mobile-hand-label.png'), fullPage: true });
+    if (boardSize === 5)
+      await acting.screenshot({ path: join(artifacts, 'table-mobile-hand-label.png'), fullPage: true });
     await activate(facing.page, button(facing.page, 'Check'));
     await activate(acting, button(acting, 'Check'));
   }
@@ -205,7 +264,8 @@ test('keyboard-only mobile play: private cards, reconnect facing a raise, restar
     const result = frames.find((f) => f.last?.id === 1)!.last!;
     assert.equal(result.board.length, 5);
     assert.deepEqual(result.shown.map((p) => p.seat).sort(), [firstSeat, facingSeat].sort());
-    for (const card of foldedCards) assert.ok(!frames.some((f) => cardsIn(f).includes(card)), 'folded cards never reach another player');
+    for (const card of foldedCards)
+      assert.ok(!frames.some((f) => cardsIn(f).includes(card)), 'folded cards never reach another player');
   }
   await facing.page.screenshot({ path: join(artifacts, 'table-mobile-showdown.png'), fullPage: true });
 });

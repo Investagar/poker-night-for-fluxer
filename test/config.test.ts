@@ -3,7 +3,10 @@ import { test } from 'node:test';
 import { ConfigError, loadConfig } from '../server/config.ts';
 import { env } from './helpers.ts';
 
-const base = env('https://chat.example.com', '/data/pokerbot.sqlite', { PUBLIC_ORIGIN: 'https://poker.example.com', ALLOW_INSECURE_LOCAL: 'false' });
+const base = env('https://chat.example.com', '/data/pokerbot.sqlite', {
+  PUBLIC_ORIGIN: 'https://poker.example.com',
+  ALLOW_INSECURE_LOCAL: 'false',
+});
 
 test('accepts a complete HTTPS configuration with defaults', () => {
   const config = loadConfig(base);
@@ -16,29 +19,53 @@ test('accepts a complete HTTPS configuration with defaults', () => {
 });
 
 test('refuses partial credentials and names every missing key', () => {
-  assert.throws(() => loadConfig({ ...base, FLUXER_CLIENT_SECRET: '', FLUXER_BOT_TOKEN: ' ' }),
-    (error: Error) => error instanceof ConfigError && /FLUXER_BOT_TOKEN, FLUXER_CLIENT_SECRET/.test(error.message));
+  assert.throws(
+    () => loadConfig({ ...base, FLUXER_CLIENT_SECRET: '', FLUXER_BOT_TOKEN: ' ' }),
+    (error: Error) => error instanceof ConfigError && /FLUXER_BOT_TOKEN, FLUXER_CLIENT_SECRET/.test(error.message),
+  );
   assert.throws(() => loadConfig({ ...base, DATABASE_PATH: undefined }), /DATABASE_PATH/);
 });
 
 test('rejects origins with paths, queries, fragments, credentials, or other schemes', () => {
-  for (const value of ['https://poker.example.com/app', 'https://poker.example.com?x=1', 'https://poker.example.com#x',
-    'https://user:pass@poker.example.com', 'ftp://poker.example.com', 'poker.example.com', 'https://poker.example.com/?']) {
+  for (const value of [
+    'https://poker.example.com/app',
+    'https://poker.example.com?x=1',
+    'https://poker.example.com#x',
+    'https://user:pass@poker.example.com',
+    'ftp://poker.example.com',
+    'poker.example.com',
+    'https://poker.example.com/?',
+  ]) {
     assert.throws(() => loadConfig({ ...base, PUBLIC_ORIGIN: value }), ConfigError, value);
     assert.throws(() => loadConfig({ ...base, FLUXER_ORIGIN: value }), ConfigError, value);
   }
-  assert.equal(loadConfig({ ...base, PUBLIC_ORIGIN: 'https://Poker.Example.com/' }).publicOrigin, 'https://poker.example.com');
+  assert.equal(
+    loadConfig({ ...base, PUBLIC_ORIGIN: 'https://Poker.Example.com/' }).publicOrigin,
+    'https://poker.example.com',
+  );
 });
 
 test('plain HTTP needs the insecure-local opt-in and a local or private LAN host', () => {
   assert.throws(() => loadConfig({ ...base, PUBLIC_ORIGIN: 'http://localhost:5173' }), /HTTPS/);
-  assert.throws(() => loadConfig({ ...base, FLUXER_ORIGIN: 'http://chat.example.com' }), /FLUXER_ORIGIN requires HTTPS/);
+  assert.throws(
+    () => loadConfig({ ...base, FLUXER_ORIGIN: 'http://chat.example.com' }),
+    /FLUXER_ORIGIN requires HTTPS/,
+  );
   for (const host of ['localhost:5173', '127.0.0.1:8080', '192.168.1.20', '10.1.2.3', '172.20.0.5', '[::1]:8080']) {
-    const config = loadConfig({ ...base, PUBLIC_ORIGIN: `http://${host}`, FLUXER_ORIGIN: 'http://127.0.0.1:3000', ALLOW_INSECURE_LOCAL: 'true' });
+    const config = loadConfig({
+      ...base,
+      PUBLIC_ORIGIN: `http://${host}`,
+      FLUXER_ORIGIN: 'http://127.0.0.1:3000',
+      ALLOW_INSECURE_LOCAL: 'true',
+    });
     assert.equal(config.secure, false);
   }
   for (const host of ['poker.example.com', '8.8.8.8', '172.32.0.1']) {
-    assert.throws(() => loadConfig({ ...base, PUBLIC_ORIGIN: `http://${host}`, ALLOW_INSECURE_LOCAL: 'true' }), /HTTPS/, host);
+    assert.throws(
+      () => loadConfig({ ...base, PUBLIC_ORIGIN: `http://${host}`, ALLOW_INSECURE_LOCAL: 'true' }),
+      /HTTPS/,
+      host,
+    );
   }
 });
 
@@ -50,7 +77,11 @@ test('validates booleans, session lifetime, IDs, and trusted proxy CIDRs', () =>
   assert.throws(() => loadConfig({ ...base, SESSION_SECONDS: '1.5' }), /SESSION_SECONDS/);
   assert.equal(loadConfig({ ...base, SESSION_SECONDS: '3600' }).sessionSeconds, 3600);
   assert.throws(() => loadConfig({ ...base, FLUXER_GUILD_ID: 'abc' }), /FLUXER_GUILD_ID/);
-  assert.equal(loadConfig({ ...base, FLUXER_CHANNEL_ID: '' }).channelId, undefined, 'an empty channel disables bot posts');
+  assert.equal(
+    loadConfig({ ...base, FLUXER_CHANNEL_ID: '' }).channelId,
+    undefined,
+    'an empty channel disables bot posts',
+  );
   assert.equal(loadConfig({ ...base }).channelId, undefined, 'an omitted channel disables bot posts');
   assert.equal(loadConfig({ ...base, FLUXER_CHANNEL_ID: ' 300 ' }).channelId, '300');
   assert.throws(() => loadConfig({ ...base, FLUXER_CHANNEL_ID: 'ch300' }), /FLUXER_CHANNEL_ID/);

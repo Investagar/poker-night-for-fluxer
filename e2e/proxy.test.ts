@@ -31,11 +31,27 @@ async function freePort(): Promise<number> {
 function certificate(dir: string): { cert: string; key: string } {
   const key = join(dir, 'key.pem');
   const cert = join(dir, 'cert.pem');
-  execFileSync('openssl', [
-    'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-    '-keyout', key, '-out', cert, '-subj', '/CN=localhost',
-    '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1',
-  ], { stdio: 'ignore' });
+  execFileSync(
+    'openssl',
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-days',
+      '1',
+      '-keyout',
+      key,
+      '-out',
+      cert,
+      '-subj',
+      '/CN=localhost',
+      '-addext',
+      'subjectAltName=DNS:localhost,IP:127.0.0.1',
+    ],
+    { stdio: 'ignore' },
+  );
   return { cert: readFileSync(cert, 'utf8'), key: readFileSync(key, 'utf8') };
 }
 
@@ -43,19 +59,27 @@ function certificate(dir: string): { cert: string; key: string } {
 function terminator(pem: { cert: string; key: string }, upstreamPort: number) {
   const server = createHttps({ cert: pem.cert, key: pem.key });
   server.on('request', (request, response) => {
-    const upstream = httpRequest({
-      host: '127.0.0.1', port: upstreamPort, method: request.method, path: request.url, headers: request.headers,
-    }, (answer) => {
-      response.writeHead(answer.statusCode ?? 502, answer.headers);
-      answer.pipe(response);
-    });
+    const upstream = httpRequest(
+      {
+        host: '127.0.0.1',
+        port: upstreamPort,
+        method: request.method,
+        path: request.url,
+        headers: request.headers,
+      },
+      (answer) => {
+        response.writeHead(answer.statusCode ?? 502, answer.headers);
+        answer.pipe(response);
+      },
+    );
     upstream.on('error', () => response.destroy());
     request.pipe(upstream);
   });
   server.on('upgrade', (request, socket, head) => {
     const upstream = netConnect(upstreamPort, '127.0.0.1', () => {
-      const headers = Object.entries(request.headers)
-        .map(([name, value]) => `${name}: ${Array.isArray(value) ? value.join(', ') : value}`);
+      const headers = Object.entries(request.headers).map(
+        ([name, value]) => `${name}: ${Array.isArray(value) ? value.join(', ') : value}`,
+      );
       upstream.write([`${request.method} ${request.url} HTTP/1.1`, ...headers, '', ''].join('\r\n'));
       if (head.length) upstream.write(head);
       socket.pipe(upstream).pipe(socket);
@@ -69,12 +93,20 @@ function terminator(pem: { cert: string; key: string }, upstreamPort: number) {
 /** Starts the built app the way the operator's proxy would see it: HTTP behind TLS, PUBLIC_ORIGIN on HTTPS. */
 async function serve(dir: string, fluxerOrigin: string, origin: string, port: number): Promise<ChildProcess> {
   const child = spawn(process.execPath, ['dist/server/index.js'], {
-    env: { ...env(fluxerOrigin, join(dir, 'pokerbot.sqlite'), { PUBLIC_ORIGIN: origin }), HOST: '127.0.0.1', PORT: String(port) },
+    env: {
+      ...env(fluxerOrigin, join(dir, 'pokerbot.sqlite'), { PUBLIC_ORIGIN: origin }),
+      HOST: '127.0.0.1',
+      PORT: String(port),
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
-  child.stdout.on('data', (chunk) => { log += chunk; });
-  child.stderr.on('data', (chunk) => { log += chunk; });
+  child.stdout.on('data', (chunk) => {
+    log += chunk;
+  });
+  child.stderr.on('data', (chunk) => {
+    log += chunk;
+  });
   for (let i = 0; i < 200; i += 1) {
     try {
       if ((await fetch(`http://127.0.0.1:${port}/healthz`)).ok) return child;
@@ -98,73 +130,92 @@ function stop(child: ChildProcess): Promise<void> {
 /** Status of a request made outside the browser, through the terminator, with a forged Origin. */
 function forgedOrigin(path: string, origin: string, originHeader: string, cookie: string): Promise<number> {
   return new Promise((resolve, reject) => {
-    const request = httpsRequest({
-      host: 'localhost', port: Number(new URL(origin).port), path, method: 'POST', rejectUnauthorized: false,
-      headers: { origin: originHeader, cookie, 'content-type': 'application/json', 'content-length': '2' },
-    }, (response) => {
-      response.resume();
-      resolve(response.statusCode ?? 0);
-    });
+    const request = httpsRequest(
+      {
+        host: 'localhost',
+        port: Number(new URL(origin).port),
+        path,
+        method: 'POST',
+        rejectUnauthorized: false,
+        headers: { origin: originHeader, cookie, 'content-type': 'application/json', 'content-length': '2' },
+      },
+      (response) => {
+        response.resume();
+        resolve(response.statusCode ?? 0);
+      },
+    );
     request.on('error', reject);
     request.end('{}');
   });
 }
 
-test('HTTPS termination keeps the secure cookie, no-store headers, origin checks, and WSS heartbeats', { timeout: 180_000 }, async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'pokerbot-proxy-'));
-  const fake = new FakeFluxer([...people]);
-  await fake.start();
-  const appPort = await freePort();
-  const tls = terminator(certificate(dir), appPort);
-  await new Promise<void>((resolve) => tls.listen(0, '127.0.0.1', resolve));
-  const origin = `https://localhost:${(tls.address() as AddressInfo).port}`;
-  const app = await serve(dir, fake.apiOrigin, origin, appPort);
-  let browser: Browser | undefined;
-  t.after(async () => {
-    await browser?.close();
-    await stop(app);
-    await new Promise<void>((resolve) => tls.close(() => resolve()));
-    await fake.stop();
-    // SQLite closes its handles on exit; Windows refuses the directory while one is still open.
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  });
+test(
+  'HTTPS termination keeps the secure cookie, no-store headers, origin checks, and WSS heartbeats',
+  { timeout: 180_000 },
+  async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'pokerbot-proxy-'));
+    const fake = new FakeFluxer([...people]);
+    await fake.start();
+    const appPort = await freePort();
+    const tls = terminator(certificate(dir), appPort);
+    await new Promise<void>((resolve) => tls.listen(0, '127.0.0.1', resolve));
+    const origin = `https://localhost:${(tls.address() as AddressInfo).port}`;
+    const app = await serve(dir, fake.apiOrigin, origin, appPort);
+    let browser: Browser | undefined;
+    t.after(async () => {
+      await browser?.close();
+      await stop(app);
+      await new Promise<void>((resolve) => tls.close(() => resolve()));
+      await fake.stop();
+      // SQLite closes its handles on exit; Windows refuses the directory while one is still open.
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    });
 
-  browser = await launch();
-  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
-  const page = await context.newPage();
-  const sockets: string[] = [];
-  page.on('websocket', (socket) => sockets.push(socket.url()));
-  await page.goto(`${fake.origin}/login/1001`);
-  await page.goto(origin);
-  await page.getByRole('link', { name: 'Sign in with Fluxer' }).click();
-  await page.getByRole('button', { name: 'Sign out' }).waitFor();
+    browser = await launch();
+    const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    const sockets: string[] = [];
+    page.on('websocket', (socket) => sockets.push(socket.url()));
+    await page.goto(`${fake.origin}/login/1001`);
+    await page.goto(origin);
+    await page.getByRole('link', { name: 'Sign in with Fluxer' }).click();
+    await page.getByRole('button', { name: 'Sign out' }).waitFor();
 
-  const cookies = await context.cookies(origin);
-  const session = cookies.find((cookie) => cookie.name === '__Host-pokerbot');
-  assert.ok(session, 'an HTTPS public origin names the session cookie __Host-pokerbot');
-  assert.equal(session.secure, true);
-  assert.equal(session.httpOnly, true);
-  assert.equal(session.path, '/');
-  assert.equal(cookies.some((cookie) => cookie.name === 'pokerbot-local'), false);
+    const cookies = await context.cookies(origin);
+    const session = cookies.find((cookie) => cookie.name === '__Host-pokerbot');
+    assert.ok(session, 'an HTTPS public origin names the session cookie __Host-pokerbot');
+    assert.equal(session.secure, true);
+    assert.equal(session.httpOnly, true);
+    assert.equal(session.path, '/');
+    assert.equal(
+      cookies.some((cookie) => cookie.name === 'pokerbot-local'),
+      false,
+    );
 
-  const api = await page.evaluate(async () => {
-    const response = await fetch('/api/session');
-    return { status: response.status, cache: response.headers.get('cache-control') };
-  });
-  assert.equal(api.status, 200);
-  assert.match(api.cache ?? '', /no-store/);
+    const api = await page.evaluate(async () => {
+      const response = await fetch('/api/session');
+      return { status: response.status, cache: response.headers.get('cache-control') };
+    });
+    assert.equal(api.status, 200);
+    assert.match(api.cache ?? '', /no-store/);
 
-  // The app compares Origin to PUBLIC_ORIGIN exactly, so a forged one is refused behind the proxy too.
-  assert.equal(await forgedOrigin('/api/tables', origin, 'https://evil.example', `${session.name}=${session.value}`), 403);
+    // The app compares Origin to PUBLIC_ORIGIN exactly, so a forged one is refused behind the proxy too.
+    assert.equal(
+      await forgedOrigin('/api/tables', origin, 'https://evil.example', `${session.name}=${session.value}`),
+      403,
+    );
 
-  await page.getByRole('button', { name: 'Create a table' }).click();
-  await page.waitForURL(/\/tables\/[\w-]{22}$/);
-  await page.getByText('Live').waitFor();
-  assert.ok(sockets.some((url) => url === `${origin.replace('https:', 'wss:')}/ws/tables/${page.url().split('/').at(-1)}`),
-    `the table socket upgraded over TLS (${sockets.join(', ')})`);
+    await page.getByRole('button', { name: 'Create a table' }).click();
+    await page.waitForURL(/\/tables\/[\w-]{22}$/);
+    await page.getByText('Live').waitFor();
+    assert.ok(
+      sockets.some((url) => url === `${origin.replace('https:', 'wss:')}/ws/tables/${page.url().split('/').at(-1)}`),
+      `the table socket upgraded over TLS (${sockets.join(', ')})`,
+    );
 
-  // The server pings every 25 s; an idle client behind the terminator must stay live instead of reconnecting.
-  await sleep(26_000);
-  assert.equal(await page.getByText('Reconnecting…').count(), 0);
-  await page.getByText('Live').waitFor();
-});
+    // The server pings every 25 s; an idle client behind the terminator must stay live instead of reconnecting.
+    await sleep(26_000);
+    assert.equal(await page.getByText('Reconnecting…').count(), 0);
+    await page.getByText('Live').waitFor();
+  },
+);

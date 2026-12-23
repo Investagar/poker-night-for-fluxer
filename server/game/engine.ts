@@ -1,6 +1,15 @@
 import { currencyDigits, MAX_CHIP_VALUE } from '../currency.ts';
 import { isRecord } from '../guards.ts';
-import { type Action, AMOUNT_DISPLAYS, MAX_CHIPS, MAX_MINOR, type Options, type Settings, type Street, type TableAction } from '../protocol.ts';
+import {
+  type Action,
+  AMOUNT_DISPLAYS,
+  MAX_CHIPS,
+  MAX_MINOR,
+  type Options,
+  type Settings,
+  type Street,
+  type TableAction,
+} from '../protocol.ts';
 import type { Card } from './cards.ts';
 import { describe, evaluate } from './evaluate.ts';
 
@@ -41,7 +50,16 @@ export const SHOWN_HOLD_MS = 4000;
 export const SHOWDOWN_HOLD_MS = 6500;
 export const MIN_PLAYERS = 2;
 
-export const DEFAULT_SETTINGS: Settings = { smallBlind: 5, bigBlind: 10, turnSeconds: 30, startingChips: 1000, buyInMinor: 0, currency: 'USD', displayUnit: 'chips', chipValueMinor: 100 };
+export const DEFAULT_SETTINGS: Settings = {
+  smallBlind: 5,
+  bigBlind: 10,
+  turnSeconds: 30,
+  startingChips: 1000,
+  buyInMinor: 0,
+  currency: 'USD',
+  displayUnit: 'chips',
+  chipValueMinor: 100,
+};
 
 export interface SeatState {
   seat: number;
@@ -113,7 +131,15 @@ export interface Game {
   privateWinner?: { userId: string; seat: number; cards: Card[]; until: number };
 }
 
-export const NEW_GAME: Game = { running: false, paused: false, dealer: null, handNo: 0, nextHandAt: null, hand: null, last: null };
+export const NEW_GAME: Game = {
+  running: false,
+  paused: false,
+  dealer: null,
+  handNo: 0,
+  nextHandAt: null,
+  hand: null,
+  last: null,
+};
 
 export interface TableState {
   settings: Settings;
@@ -141,7 +167,10 @@ const seatState = (state: TableState, seat: number): SeatState => state.seats.fi
 const canAct = (p: HandPlayer) => !p.folded && !p.allIn;
 
 export function eligibleSeats(state: TableState): number[] {
-  return state.seats.filter((s) => s.stack > 0 && !s.away).map((s) => s.seat).sort((a, b) => a - b);
+  return state.seats
+    .filter((s) => s.stack > 0 && !s.away)
+    .map((s) => s.seat)
+    .sort((a, b) => a - b);
 }
 
 /** `seats` rotated to start strictly after `after`, clockwise. */
@@ -154,7 +183,8 @@ function clockwise<T extends { seat: number }>(items: T[], after: number): T[] {
 /** The context's first-button draw must return a seated player with chips. */
 function drawnDealer(eligible: number[], ctx: Context): number {
   const seat = ctx.dealer(eligible);
-  if (!eligible.includes(seat)) throw new RuleError('bad-dealer', 'The dealer draw must choose a seated player with chips.');
+  if (!eligible.includes(seat))
+    throw new RuleError('bad-dealer', 'The dealer draw must choose a seated player with chips.');
   return seat;
 }
 
@@ -171,9 +201,11 @@ function needsAction(hand: Hand, p: HandPlayer): boolean {
 }
 
 function mayRaise(hand: Hand, p: HandPlayer, stack: number): boolean {
-  return stack > toCall(hand, p)
-    && hand.players.some((o) => o !== p && canAct(o))
-    && (p.acted === null || hand.currentBet - p.acted >= hand.minRaise);
+  return (
+    stack > toCall(hand, p) &&
+    hand.players.some((o) => o !== p && canAct(o)) &&
+    (p.acted === null || hand.currentBet - p.acted >= hand.minRaise)
+  );
 }
 
 /** Legal actions for the player whose turn it is. */
@@ -208,7 +240,8 @@ export function startGame(state: TableState, ctx: Context): void {
   if (game.running) throw new RuleError('already-running', 'The game is already running.');
   if (game.paused) throw new RuleError('paused', 'Resume the table before starting another hand.');
   if (game.hand) throw new RuleError('hand-in-progress', 'Use Keep dealing to cancel the stop after this hand.');
-  if (eligibleSeats(state).length < MIN_PLAYERS) throw new RuleError('not-enough-players', 'At least two seated players need chips to start.');
+  if (eligibleSeats(state).length < MIN_PLAYERS)
+    throw new RuleError('not-enough-players', 'At least two seated players need chips to start.');
   game.running = true;
   game.nextHandAt = null;
   if (game.privateWinner && game.privateWinner.until > ctx.now) maybeSchedule(state, ctx.now);
@@ -224,9 +257,8 @@ export function validateSettings(value: unknown): Settings {
     }
     return n;
   };
-  const displayUnit = input.displayUnit === undefined
-    ? 'chips' as const
-    : AMOUNT_DISPLAYS.find((unit) => unit === input.displayUnit);
+  const displayUnit =
+    input.displayUnit === undefined ? ('chips' as const) : AMOUNT_DISPLAYS.find((unit) => unit === input.displayUnit);
   if (!displayUnit) throw new RuleError('bad-settings', 'Amount display must be chips or currency.');
   const currency = input.currency;
   if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) {
@@ -244,21 +276,30 @@ export function validateSettings(value: unknown): Settings {
     displayUnit,
     chipValueMinor,
   };
-  if (settings.bigBlind < settings.smallBlind) throw new RuleError('bad-settings', 'The big blind must be at least the small blind.');
-  if (settings.startingChips < settings.bigBlind) throw new RuleError('bad-settings', 'The starting stack must cover at least one big blind.');
+  if (settings.bigBlind < settings.smallBlind)
+    throw new RuleError('bad-settings', 'The big blind must be at least the small blind.');
+  if (settings.startingChips < settings.bigBlind)
+    throw new RuleError('bad-settings', 'The starting stack must cover at least one big blind.');
   return settings;
 }
 
 export function changeSettings(state: TableState, patch: Partial<Settings>): void {
   if (state.game.hand) {
     if (Object.keys(patch).some((key) => key !== 'turnSeconds')) {
-      throw new RuleError('hand-in-progress', 'Settings can change only between hands; turn time can change for the next turn.');
+      throw new RuleError(
+        'hand-in-progress',
+        'Settings can change only between hands; turn time can change for the next turn.',
+      );
     }
     state.settings = validateSettings({ ...state.settings, ...patch });
     return;
   }
   const next = { ...state.settings, ...patch };
-  if (next.currency !== state.settings.currency && patch.chipValueMinor === undefined && /^[A-Z]{3}$/.test(next.currency)) {
+  if (
+    next.currency !== state.settings.currency &&
+    patch.chipValueMinor === undefined &&
+    /^[A-Z]{3}$/.test(next.currency)
+  ) {
     const factor = 10 ** (currencyDigits(next.currency) - currencyDigits(state.settings.currency));
     next.chipValueMinor = Math.max(1, Math.round(state.settings.chipValueMinor * factor));
   }
@@ -266,11 +307,18 @@ export function changeSettings(state: TableState, patch: Partial<Settings>): voi
 }
 
 /** Issue chips to a player who is not participating in the current hand. */
-export function buyIn(state: TableState, seat: number, ctx: Context, amount: number = state.settings.startingChips): number {
+export function buyIn(
+  state: TableState,
+  seat: number,
+  ctx: Context,
+  amount: number = state.settings.startingChips,
+): number {
   const s = seatState(state, seat);
-  if (state.game.hand?.players.some((p) => p.seat === seat)) throw new RuleError('in-hand', 'This player can buy in once their hand ends.');
+  if (state.game.hand?.players.some((p) => p.seat === seat))
+    throw new RuleError('in-hand', 'This player can buy in once their hand ends.');
   if (s.stack > 0) throw new RuleError('has-chips', 'You can buy in again only when you have no chips.');
-  if (!Number.isSafeInteger(amount) || amount < 1 || amount > MAX_CHIPS) throw new RuleError('bad-chips', 'The issued stack must be a whole number of chip units.');
+  if (!Number.isSafeInteger(amount) || amount < 1 || amount > MAX_CHIPS)
+    throw new RuleError('bad-chips', 'The issued stack must be a whole number of chip units.');
   s.stack = amount;
   maybeSchedule(state, ctx.now);
   return s.stack;
@@ -331,7 +379,8 @@ export function dealNow(state: TableState, ctx: Context): void {
     delete game.privateWinner;
   }
   if (game.nextHandAt === null) throw new RuleError('not-waiting', 'The next hand is not scheduled.');
-  if (eligibleSeats(state).length < MIN_PLAYERS) throw new RuleError('not-enough-players', 'At least two seated players need chips to deal.');
+  if (eligibleSeats(state).length < MIN_PLAYERS)
+    throw new RuleError('not-enough-players', 'At least two seated players need chips to deal.');
   dealHand(state, ctx);
 }
 
@@ -356,7 +405,16 @@ export function dealHand(state: TableState, ctx: Context): void {
     street: 'preflop',
     board: [],
     deck,
-    players: order.map((s) => ({ seat: s.seat, userId: s.userId, hole: [], bet: 0, total: 0, folded: false, allIn: false, acted: null })),
+    players: order.map((s) => ({
+      seat: s.seat,
+      userId: s.userId,
+      hole: [],
+      bet: 0,
+      total: 0,
+      folded: false,
+      allIn: false,
+      acted: null,
+    })),
     currentBet: settings.bigBlind,
     minRaise: settings.bigBlind,
     toAct: null,
@@ -454,9 +512,16 @@ function apply(state: TableState, p: HandPlayer, action: Action, amount: number 
     case 'raise': {
       const legal = options(state, p.seat)?.raise;
       if (!legal) throw new RuleError('illegal-action', 'Raising is not allowed here.');
-      if (legal.kind !== action) throw new RuleError('illegal-action', action === 'bet' ? 'There is already a bet; raise instead.' : 'Nothing has been bet; bet instead.');
+      if (legal.kind !== action)
+        throw new RuleError(
+          'illegal-action',
+          action === 'bet' ? 'There is already a bet; raise instead.' : 'Nothing has been bet; bet instead.',
+        );
       if (amount === undefined || !Number.isSafeInteger(amount) || amount < legal.min || amount > legal.max) {
-        throw new RuleError('bad-amount', `${action === 'bet' ? 'Bet' : 'Raise to'} between ${legal.min} and ${legal.max}.`);
+        throw new RuleError(
+          'bad-amount',
+          `${action === 'bet' ? 'Bet' : 'Raise to'} between ${legal.min} and ${legal.max}.`,
+        );
       }
       const to = amount;
       const increment = to - hand.currentBet;
@@ -475,16 +540,27 @@ function apply(state: TableState, p: HandPlayer, action: Action, amount: number 
     }
   }
   const spent = p.bet - previousBet;
-  const actions = hand.actions ??= [];
+  const actions = (hand.actions ??= []);
   actions.push({
-    id: `${hand.id}:${hand.turn}`, seat: p.seat, street: hand.street, action: intent === 'allin' && p.allIn ? 'allin' : action,
+    id: `${hand.id}:${hand.turn}`,
+    seat: p.seat,
+    street: hand.street,
+    action: intent === 'allin' && p.allIn ? 'allin' : action,
     amount: action === 'call' ? spent : action === 'bet' || action === 'raise' ? p.bet : null,
     spent,
   });
   if (actions.length > 20) actions.shift();
 }
 
-export function act(state: TableState, seat: number, handId: number, turn: number, action: Action, amount: number | undefined, ctx: Context): void {
+export function act(
+  state: TableState,
+  seat: number,
+  handId: number,
+  turn: number,
+  action: Action,
+  amount: number | undefined,
+  ctx: Context,
+): void {
   const hand = state.game.hand;
   if (!hand || hand.id !== handId || hand.turn !== turn) throw new RuleError('stale', 'That turn has already passed.');
   if (state.game.paused) throw new RuleError('paused', 'The hand is paused until the host resumes it.');
@@ -552,7 +628,9 @@ function finish(state: TableState, ctx: Context): void {
   const leftOfButton = clockwise(hand.players, hand.dealer);
   const results: PotResult[] = pots.map((pot) => {
     const best = Math.max(...pot.eligible.map((seat) => scores.get(seat)!));
-    const winners = leftOfButton.filter((p) => pot.eligible.includes(p.seat) && scores.get(p.seat) === best).map((p) => p.seat);
+    const winners = leftOfButton
+      .filter((p) => pot.eligible.includes(p.seat) && scores.get(p.seat) === best)
+      .map((p) => p.seat);
     const share = Math.floor(pot.amount / winners.length);
     let odd = pot.amount - share * winners.length;
     return {
@@ -574,12 +652,19 @@ function finish(state: TableState, ctx: Context): void {
     board: hand.board,
     showdown,
     pots: results,
-    shown: showdown ? live.map((p) => ({ seat: p.seat, userId: p.userId, cards: p.hole, label: describe(scores.get(p.seat)!) })) : [],
+    shown: showdown
+      ? live.map((p) => ({ seat: p.seat, userId: p.userId, cards: p.hole, label: describe(scores.get(p.seat)!) }))
+      : [],
     net: hand.players.map((p) => ({ seat: p.seat, userId: p.userId, amount: (won.get(p.seat) ?? 0) - p.total })),
   };
   if (!showdown) {
     const winner = live[0];
-    state.game.privateWinner = { userId: winner.userId, seat: winner.seat, cards: winner.hole, until: ctx.now + REVEAL_MS };
+    state.game.privateWinner = {
+      userId: winner.userId,
+      seat: winner.seat,
+      cards: winner.hole,
+      until: ctx.now + REVEAL_MS,
+    };
   }
   state.game.actions = hand.actions ?? [];
   state.game.hand = null;
@@ -587,13 +672,18 @@ function finish(state: TableState, ctx: Context): void {
 }
 
 /** Splits contributions into a main pot and side pots; layers with the same eligible players merge. */
-export function layerPots(players: Pick<HandPlayer, 'seat' | 'total' | 'folded'>[]): { amount: number; eligible: number[] }[] {
+export function layerPots(
+  players: Pick<HandPlayer, 'seat' | 'total' | 'folded'>[],
+): { amount: number; eligible: number[] }[] {
   const levels = [...new Set(players.map((p) => p.total).filter((t) => t > 0))].sort((a, b) => a - b);
   const pots: { amount: number; eligible: number[] }[] = [];
   let previous = 0;
   for (const level of levels) {
     const amount = players.reduce((sum, p) => sum + Math.min(p.total, level) - Math.min(p.total, previous), 0);
-    const eligible = players.filter((p) => !p.folded && p.total >= level).map((p) => p.seat).sort((a, b) => a - b);
+    const eligible = players
+      .filter((p) => !p.folded && p.total >= level)
+      .map((p) => p.seat)
+      .sort((a, b) => a - b);
     const last = pots.at(-1);
     // Uncalled chips are returned first, so a top layer always has a live contributor; merging keeps chips safe regardless.
     if (last && (last.eligible.join() === eligible.join() || !eligible.length)) last.amount += amount;
