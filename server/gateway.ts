@@ -60,7 +60,8 @@ export class FluxerGateway {
     } catch {
       throw new Error('FluxerGateway requires a valid gateway URL');
     }
-    if (!['ws:', 'wss:'].includes(parsed.protocol)) throw new Error('FluxerGateway requires a ws:// or wss:// gateway URL');
+    if (!['ws:', 'wss:'].includes(parsed.protocol))
+      throw new Error('FluxerGateway requires a ws:// or wss:// gateway URL');
     this.url = parsed;
     this.token = token;
     this.onDispatch = onDispatch;
@@ -228,7 +229,7 @@ export class FluxerGateway {
     this.clearTimers();
     this.socket = undefined;
     if (this.closed) return;
-    if (CLOSE_FATAL.has(code) || code === 1000 || code === 1001) {
+    if (CLOSE_FATAL.has(code) || code === 1000) {
       this.sessionId = '';
       this.seq = 0;
       this.onDown();
@@ -237,9 +238,10 @@ export class FluxerGateway {
     this.connectAttempt += 1;
     // A connected session resumes promptly; a dial that never reached the server,
     // and 4008 rate limits, wait out a capped exponential backoff.
-    const delay = code !== 4008 && this.handshake && this.sessionId
-      ? RESUME_RECONNECT_MS
-      : Math.min(BACKOFF_CEILING_MS, BACKOFF_MS * 2 ** Math.min(this.connectAttempt - 1, 4));
+    const delay =
+      code !== 4008 && this.handshake && this.sessionId
+        ? RESUME_RECONNECT_MS
+        : Math.min(BACKOFF_CEILING_MS, BACKOFF_MS * 2 ** Math.min(this.connectAttempt - 1, 4));
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
       this.connect();

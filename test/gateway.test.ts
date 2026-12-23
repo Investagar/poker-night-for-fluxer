@@ -68,7 +68,13 @@ function gatewayServer(): Promise<GatewayServer> {
           return Promise.resolve(received[index]);
         }
         const { promise, resolve, reject } = Promise.withResolvers<Payload>();
-        const waiter = { predicate, resolve: (p: Payload) => { clearTimeout(timer); resolve(p); } };
+        const waiter = {
+          predicate,
+          resolve: (p: Payload) => {
+            clearTimeout(timer);
+            resolve(p);
+          },
+        };
         const timer = setTimeout(() => {
           waiters.splice(waiters.indexOf(waiter), 1);
           reject(new Error('timed out waiting for gateway payload'));
@@ -112,7 +118,10 @@ function gatewayServer(): Promise<GatewayServer> {
       nextConnection(timeoutMs = 5_000): Promise<Connection> {
         if (accepted.length) return Promise.resolve(accepted.shift()!);
         const { promise, resolve, reject } = Promise.withResolvers<Connection>();
-        const waiter = (connection: Connection) => { clearTimeout(timer); resolve(connection); };
+        const waiter = (connection: Connection) => {
+          clearTimeout(timer);
+          resolve(connection);
+        };
         const timer = setTimeout(() => {
           pending.splice(pending.indexOf(waiter), 1);
           reject(new Error('timed out waiting for a gateway connection'));
@@ -120,10 +129,11 @@ function gatewayServer(): Promise<GatewayServer> {
         pending.push(waiter);
         return promise;
       },
-      close: () => new Promise<void>((resolve) => {
-        for (const socket of wss.clients) socket.terminate();
-        wss.close(() => resolve());
-      }),
+      close: () =>
+        new Promise<void>((resolve) => {
+          for (const socket of wss.clients) socket.terminate();
+          wss.close(() => resolve());
+        }),
     };
   });
 }
@@ -172,8 +182,9 @@ test('gateway identifies, heartbeats, and resumes after a server-ordered reconne
   const server = await gatewayServer();
   const dispatches = dispatchQueue();
   let downCalls = 0;
-  const gw = new FluxerGateway(`${server.url}/gateway?v=0&keep=me`, 'bot-token-123',
-    dispatches.push, () => { downCalls += 1; });
+  const gw = new FluxerGateway(`${server.url}/gateway?v=0&keep=me`, 'bot-token-123', dispatches.push, () => {
+    downCalls += 1;
+  });
   // Registered before any assertion so a failure still releases the socket and the listening server.
   t.after(async () => {
     gw.stop();
@@ -207,8 +218,11 @@ test('gateway identifies, heartbeats, and resumes after a server-ordered reconne
   // RESUMED repeats the last sequence this client already processed; it still ends the handshake.
   conn2.send({ op: 0, t: 'RESUMED', s: 3 });
   await dispatches.next((d) => field({ op: 0, d }, 'id') === 'm2');
-  assert.deepEqual(dispatches.seen.map((dispatch) => (dispatch as { id?: unknown }).id), ['m1', 'm2'],
-    'replay delivers each event once');
+  assert.deepEqual(
+    dispatches.seen.map((dispatch) => (dispatch as { id?: unknown }).id),
+    ['m1', 'm2'],
+    'replay delivers each event once',
+  );
   assert.equal(downCalls, 0);
 
   // A beat may already be in flight from before m2, so wait for the one carrying the new sequence.
@@ -219,15 +233,17 @@ test('gateway identifies, heartbeats, and resumes after a server-ordered reconne
   assert.equal(await conn2.closed(), 1000);
 });
 
-test('gateway re-identifies on the same socket after Invalid Session and stops on a fatal close', { timeout: 15_000 }, async (t) => {
+test('gateway resumes an established session after the server goes away', { timeout: 15_000 }, async (t) => {
   const server = await gatewayServer();
-  const dispatches = dispatchQueue();
   let downCalls = 0;
-  const down = Promise.withResolvers<void>();
-  const gw = new FluxerGateway(server.url, 'bot-token-123', dispatches.push, () => {
-    downCalls += 1;
-    down.resolve();
-  });
+  const gw = new FluxerGateway(
+    server.url,
+    'bot-token-123',
+    () => {},
+    () => {
+      downCalls += 1;
+    },
+  );
   t.after(async () => {
     gw.stop();
     await server.close();
@@ -235,29 +251,62 @@ test('gateway re-identifies on the same socket after Invalid Session and stops o
 
   gw.start();
   const conn = await server.nextConnection();
-  await conn.next((p) => p.op === 2, 2_000);
-  conn.send({ op: 0, t: 'READY', s: 10, d: { session_id: 'old' } });
-  conn.send({ op: 0, t: 'MESSAGE_CREATE', s: 11, d: { id: 'before-invalidation' } });
-  await dispatches.next((d) => field({ op: 0, d }, 'id') === 'before-invalidation');
+  await conn.next((p) => p.op === 2);
+  conn.send({ op: 0, t: 'READY', s: 7, d: { session_id: 'sess-going-away' } });
 
-  await conn.close(4000, 'Reconnect');
-  const replacement = await server.nextConnection();
-  const resume = await replacement.next((p) => p.op === 6);
-  assert.equal(field(resume, 'seq'), 11);
-  replacement.send({ op: 9, d: false });
-  const reidentify = await replacement.next((p) => p.op === 2);
-  assert.equal(field(reidentify, 'token'), 'bot-token-123');
-
-  replacement.send({ op: 0, t: 'READY', s: 1, d: { session_id: 'new' } });
-  replacement.send({ op: 0, t: 'MESSAGE_CREATE', s: 2, d: { id: 'after-invalidation' } });
-  await dispatches.next((d) => field({ op: 0, d }, 'id') === 'after-invalidation');
-
-  // An invalid token cannot be fixed by retrying; the client must not reconnect.
-  await replacement.close(4004, 'Invalid token');
-  await down.promise;
-  await assert.rejects(() => server.nextConnection(300), /timed out/);
-  assert.equal(downCalls, 1, 'a fatal close reports the connection down exactly once');
+  // 1001 is transient during a server restart or deployment drain, not an intentional client shutdown.
+  await conn.close(1001, 'Server restarting');
+  const conn2 = await server.nextConnection();
+  const resume = await conn2.next((p) => p.op === 6);
+  assert.equal(field(resume, 'token'), 'bot-token-123');
+  assert.equal(field(resume, 'session_id'), 'sess-going-away');
+  assert.equal(field(resume, 'seq'), 7);
+  assert.equal(downCalls, 0);
 });
+
+test(
+  'gateway re-identifies on the same socket after Invalid Session and stops on a fatal close',
+  { timeout: 15_000 },
+  async (t) => {
+    const server = await gatewayServer();
+    const dispatches = dispatchQueue();
+    let downCalls = 0;
+    const down = Promise.withResolvers<void>();
+    const gw = new FluxerGateway(server.url, 'bot-token-123', dispatches.push, () => {
+      downCalls += 1;
+      down.resolve();
+    });
+    t.after(async () => {
+      gw.stop();
+      await server.close();
+    });
+
+    gw.start();
+    const conn = await server.nextConnection();
+    await conn.next((p) => p.op === 2, 2_000);
+    conn.send({ op: 0, t: 'READY', s: 10, d: { session_id: 'old' } });
+    conn.send({ op: 0, t: 'MESSAGE_CREATE', s: 11, d: { id: 'before-invalidation' } });
+    await dispatches.next((d) => field({ op: 0, d }, 'id') === 'before-invalidation');
+
+    await conn.close(4000, 'Reconnect');
+    const replacement = await server.nextConnection();
+    const resume = await replacement.next((p) => p.op === 6);
+    assert.equal(field(resume, 'seq'), 11);
+    replacement.send({ op: 9, d: false });
+    const reidentify = await replacement.next((p) => p.op === 2);
+    assert.equal(field(reidentify, 'token'), 'bot-token-123');
+
+    replacement.send({ op: 0, t: 'READY', s: 1, d: { session_id: 'new' } });
+    replacement.send({ op: 0, t: 'MESSAGE_CREATE', s: 2, d: { id: 'after-invalidation' } });
+    await dispatches.next((d) => field({ op: 0, d }, 'id') === 'after-invalidation');
+
+    // An invalid token cannot be fixed by retrying; the client must not reconnect.
+    await replacement.close(4004, 'Invalid token');
+    await down.promise;
+    await assert.rejects(() => server.nextConnection(300), /timed out/);
+    assert.equal(downCalls, 1, 'a fatal close reports the connection down exactly once');
+  },
+);
 
 test('gateway resumes from its last sequence after a heartbeat timeout', { timeout: 15_000 }, async (t) => {
   const server = await gatewayServer();
@@ -308,9 +357,19 @@ test('discovery connects to the advertised gateway and delivers a command', { ti
   assert.equal(target.searchParams.get('encoding'), 'json');
 
   conn.send({ op: 0, t: 'READY', s: 1, d: { session_id: 'test-session' } });
-  conn.send({ op: 0, t: 'MESSAGE_CREATE', s: 2, d: {
-    id: '40001', guild_id: GUILD_ID, channel_id: '301', content: '!pokernight', type: 0, author: { id: '1001' },
-  } });
+  conn.send({
+    op: 0,
+    t: 'MESSAGE_CREATE',
+    s: 2,
+    d: {
+      id: '40001',
+      guild_id: GUILD_ID,
+      channel_id: '301',
+      content: '!pokernight',
+      type: 0,
+      author: { id: '1001' },
+    },
+  });
   const dm = await post.promise;
   assert.equal(dm.channelId, fake.directMessages.get('1001'));
   assert.match(dm.content, /\/tables\/[\w-]{22}\/manage/);
@@ -331,9 +390,12 @@ test('production discovery accepts wss and ignores missing, malformed, or insecu
         return new Response(null, { status: 404 });
     }
   });
-  const config = loadConfig(env(origin, ':memory:', {
-    PUBLIC_ORIGIN: 'https://poker.example', ALLOW_INSECURE_LOCAL: 'false',
-  }));
+  const config = loadConfig(
+    env(origin, ':memory:', {
+      PUBLIC_ORIGIN: 'https://poker.example',
+      ALLOW_INSECURE_LOCAL: 'false',
+    }),
+  );
   const secureGateway = 'wss://fluxer.example/gateway?instance=keepme';
   for (const gateway of [secureGateway, undefined, 'not-a-url', 'ws://fluxer.example/gateway']) {
     advertised = gateway;
