@@ -1,7 +1,10 @@
+import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { effectiveReceipt } from './ledger.ts';
 
 const TARGET = 1900; // Headroom below Fluxer's 2,000-character message limit.
+const EMPTY =
+  'Nobody is sharing recorded settlements yet. Use `!pokerleaderboard opt-in` to share yours in this channel.';
 const FOOTER = '\nCash flow, not winnings. Amounts are in minor units; chips are not cash.';
 
 interface CurrencyTotals {
@@ -14,6 +17,8 @@ interface CurrencyTotals {
 
 export class PokerLeaderboard {
   private readonly db: DatabaseSync;
+  private readonly sending = new Set<string>();
+  private withdrawals = 0;
 
   constructor(db: DatabaseSync) {
     this.db = db;
@@ -22,11 +27,54 @@ export class PokerLeaderboard {
   setOptIn(userId: string, enabled: boolean, messageId: string): boolean {
     // Snowflakes can exceed signed SQLite integers and JS safe numbers. Keep the opt-out
     // tombstone so an earlier Gateway event cannot opt someone back in after a reconnect.
-    return this.db.prepare(`INSERT INTO poker_leaderboard_opt_in (user_id, enabled, message_id) VALUES (?, ?, ?)
+    const changed =
+      this.db
+        .prepare(
+          `INSERT INTO poker_leaderboard_opt_in (user_id, enabled, message_id) VALUES (?, ?, ?)
       ON CONFLICT (user_id) DO UPDATE SET enabled = excluded.enabled, message_id = excluded.message_id
       WHERE length(excluded.message_id) > length(message_id)
-         OR (length(excluded.message_id) = length(message_id) AND excluded.message_id > message_id)`)
-      .run(userId, enabled ? 1 : 0, messageId).changes !== 0;
+         OR (length(excluded.message_id) = length(message_id) AND excluded.message_id > message_id)`,
+        )
+        .run(userId, enabled ? 1 : 0, messageId).changes !== 0;
+    if (changed && !enabled) this.withdrawals += 1;
+    return changed;
+  }
+
+  /** Resume only an unchanged reply. Never store names or cash totals in the replay log. */
+  async reply(messageId: string, post: (content: string, nonce: string) => Promise<boolean>): Promise<void> {
+    if (this.sending.has(messageId)) return;
+    const previous = this.db
+      .prepare('SELECT response_hash, next_chunk FROM bot_leaderboard_commands WHERE message_id = ?')
+      .get(messageId);
+    if (previous?.response_hash === null) return; // Already delivered.
+
+    const messages = this.messages();
+    const empty = messages.length === 0;
+    if (empty) messages.push(EMPTY);
+    const hash = createHash('sha256').update(JSON.stringify(messages)).digest('base64url');
+    if (previous) {
+      if (previous.response_hash !== hash) return;
+    } else {
+      this.db
+        .prepare('INSERT INTO bot_leaderboard_commands (message_id, response_hash) VALUES (?, ?)')
+        .run(messageId, hash);
+    }
+
+    const withdrawals = this.withdrawals;
+    this.sending.add(messageId);
+    try {
+      const confirm = this.db.prepare(
+        'UPDATE bot_leaderboard_commands SET next_chunk = ?, response_hash = ? WHERE message_id = ?',
+      );
+      for (let i = Number(previous?.next_chunk ?? 0); i < messages.length; i++) {
+        if (!(await post(messages[i], empty ? messageId : `${messageId}-${i}`))) return;
+        confirm.run(i + 1, i + 1 === messages.length ? null : hash, messageId);
+        // A withdrawal while the request was in flight invalidates the remaining chunks.
+        if (withdrawals !== this.withdrawals) return;
+      }
+    } finally {
+      this.sending.delete(messageId);
+    }
   }
 
   /** Aggregate effective journal rows across tables, never across currencies. */
@@ -68,13 +116,17 @@ export class PokerLeaderboard {
     };
     for (const currency of [...currencies.keys()].sort()) {
       const players = [...currencies.get(currency)!.values()].sort((a, b) => {
-        const diff = (b.outMinor - b.inMinor) - (a.outMinor - a.inMinor);
+        const diff = b.outMinor - b.inMinor - (a.outMinor - a.inMinor);
         return diff === 0n ? (a.userId < b.userId ? -1 : 1) : diff < 0n ? -1 : 1;
       });
       const heading = `${currency} running settlements`;
       let section = heading;
       for (const player of players) {
-        const name = player.name.replace(/[^\p{L}\p{N} -]+/gu, '').trim().slice(0, 40) || 'player';
+        const name =
+          player.name
+            .replace(/[^\p{L}\p{N} -]+/gu, '')
+            .trim()
+            .slice(0, 40) || 'player';
         const row = `\n${name} — In ${player.inMinor}, Out ${player.outMinor}, Net ${player.outMinor - player.inMinor}`;
         if (section.length + row.length + FOOTER.length > TARGET) {
           append(section);
@@ -87,4 +139,3 @@ export class PokerLeaderboard {
     return messages.map((message) => message + FOOTER);
   }
 }
-

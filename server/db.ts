@@ -174,7 +174,9 @@ const migrations: (string | ((db: DatabaseSync) => void))[] = [
     const tables = db.prepare(`SELECT id, json_extract(settings, '$.currency') AS currency,
       json_extract(settings, '$.chipValueMinor') AS price,
       json_extract(settings, '$.displayUnit') AS unit FROM tables WHERE settings IS NOT NULL`);
-    const save = db.prepare(`UPDATE tables SET settings = json_set(settings, '$.chipValueMinor', ?, '$.displayUnit', ?) WHERE id = ?`);
+    const save = db.prepare(
+      `UPDATE tables SET settings = json_set(settings, '$.chipValueMinor', ?, '$.displayUnit', ?) WHERE id = ?`,
+    );
     for (const row of tables.all()) {
       const scale = 10 ** currencyDigits(String(row.currency));
       const price = typeof row.price === 'number' ? Math.max(1, Math.round((row.price * scale) / 100)) : scale;
@@ -185,6 +187,13 @@ const migrations: (string | ((db: DatabaseSync) => void))[] = [
   ALTER TABLE tables ADD COLUMN display_configured INTEGER NOT NULL DEFAULT 1
     CHECK (display_configured IN (0, 1));
   `,
+  `
+  CREATE TABLE bot_leaderboard_commands (
+    message_id TEXT PRIMARY KEY,
+    response_hash TEXT,
+    next_chunk INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;
@@ -192,7 +201,9 @@ export const SCHEMA_VERSION = migrations.length;
 export function openDatabase(path: string): DatabaseSync {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path, { enableForeignKeyConstraints: true, timeout: 5000 });
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  db.exec(
+    'PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;',
+  );
   const current = scalar(db, 'PRAGMA user_version');
   if (current > SCHEMA_VERSION) throw new Error(`Database schema ${current} is newer than this release supports`);
   for (let version = current; version < SCHEMA_VERSION; version += 1) {
