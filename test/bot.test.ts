@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CHANNEL_ID, GUILD_ID } from './fake-fluxer.ts';
-import { configureTable, harness, ORIGIN, request, signIn } from './helpers.ts';
+import { callback, configureTable, cookieValue, harness, ORIGIN, request, signIn } from './helpers.ts';
 import type { LedgerView } from '../server/protocol.ts';
 
 const settings = { FLUXER_BOT_COMMANDS: 'true', FLUXER_CHANNEL_ID: CHANNEL_ID };
@@ -151,6 +151,80 @@ test('!pokerleaderboard replays stay unchanged while new commands include ledger
   assert.deepEqual(attempts, [], 'a replay must not republish withdrawn totals');
   await h.bot.receive(message(40206, '1001', '!pokerleaderboard'));
   assert.match(h.fake.messages.at(-1)!.content, /Nobody is sharing/);
+});
+
+test('a chat membership refusal revokes web sessions', async (t) => {
+  const h = await harness({ env: settings });
+  t.after(() => h.close());
+  const cookie = await signIn(h, '1001');
+  h.fake.users.get('1001')!.member = false;
+  try {
+    await h.bot.receive(message(40301, '1001', '!pokerleaderboard opt-in'));
+    assert.equal((await request(h, 'GET', '/api/session', cookie)).statusCode, 401);
+  } finally {
+    h.fake.users.get('1001')!.member = true;
+  }
+});
+
+test('a late membership success cannot undo a removal during sign-in', { timeout: 5000 }, async (t) => {
+  const h = await harness({ env: settings });
+  t.after(() => h.close());
+  const member = h.fluxer.member.bind(h.fluxer);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.mock.method(h.fluxer, 'member', async (id: string) => {
+    const result = await member(id);
+    started.resolve();
+    await release.promise;
+    return result;
+  });
+  const login = Promise.resolve((await callback(h, '1001')).response());
+  await started.promise;
+  h.fake.users.get('1001')!.member = false;
+  try {
+    await h.bot.receive(message(40302, '1001', '!pokerleaderboard'));
+    release.resolve();
+    const result = await login;
+    assert.equal(result.headers.location, '/?auth=not-member');
+    assert.equal(cookieValue(result.headers['set-cookie'], h.auth.cookie), undefined);
+    assert.equal(h.auth.freshMember('1001'), undefined);
+  } finally {
+    release.resolve();
+    h.fake.users.get('1001')!.member = true;
+  }
+  assert.equal((await request(h, 'GET', '/api/session', await signIn(h, '1001'))).statusCode, 200);
+});
+
+test('a failed command can retry after using the last token without admitting new commands', async (t) => {
+  const h = await harness({ env: settings });
+  t.after(() => h.close());
+  for (let id = 41001; id < 41005; id++) await h.bot.receive(message(id, '1001', '!pokerleaderboard'));
+  const command = message(41005, '1001', '!pokerleaderboard');
+  h.fake.failMessages = 1;
+  await assert.rejects(h.bot.receive(command), { code: 'fluxer-unavailable' });
+  h.clock.now += 1000;
+  await h.bot.receive(command);
+  await h.bot.receive(message(41006, '1001', '!pokerleaderboard'));
+  assert.deepEqual(
+    h.fake.messages.map((post) => post.nonce),
+    ['41001', '41002', '41003', '41004', '41005'],
+  );
+});
+
+test('a persistent failure cannot prevent the next command from being processed', async (t) => {
+  const h = await harness({ env: settings });
+  t.after(() => h.close());
+  const failed = message(42001, '1001', '!pokerleaderboard');
+  h.fake.failMessages = 3;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(h.bot.receive(failed), { code: 'fluxer-unavailable' });
+  }
+  await h.bot.receive(failed);
+  await h.bot.receive(message(42002, '1001', '!pokerleaderboard'));
+  assert.deepEqual(
+    h.fake.messages.map((post) => post.nonce),
+    ['42002'],
+  );
 });
 
 test('!pokerleaderboard ranks corrected cash totals only for consenting players in the private channel', async (t) => {

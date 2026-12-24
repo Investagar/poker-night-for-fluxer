@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { buildApp } from '../server/app.ts';
+import { loadConfig } from '../server/config.ts';
+import { openDatabase } from '../server/db.ts';
 import type { LedgerView, Snapshot } from '../server/protocol.ts';
-import { admitGuest, harness, request, signIn } from './helpers.ts';
+import { CHANNEL_ID, GUILD_ID } from './fake-fluxer.ts';
+import { admitGuest, configureTable, env, harness, request, signIn } from './helpers.ts';
 
 const cli = (...args: string[]) =>
   execFileSync(process.execPath, ['server/backup.ts', ...args], {
@@ -48,8 +52,10 @@ test('upgrading chip prices preserves representable valuations and never changes
       .run(JSON.stringify({ ...settings, chipValueMinor: legacyPrice }), tableId);
     tables.push({ tableId, expected });
   }
-  // Schema 9 predates currency-specific chip prices and the display setup flag.
-  h.db.exec(`DROP TABLE bot_leaderboard_commands;
+  // Schema 9 predates currency-specific chip prices, the display setup flag, and scoped consent.
+  h.db.exec(`DROP TABLE fluxer_identity;
+    DROP TABLE bot_leaderboard_commands;
+    ALTER TABLE poker_leaderboard_opt_in DROP COLUMN scope;
     ALTER TABLE tables DROP COLUMN display_configured; PRAGMA user_version = 9`);
   h = await h.restart();
   for (const { tableId, expected } of tables) {
@@ -60,6 +66,53 @@ test('upgrading chip prices preserves representable valuations and never changes
     const response = await request(h, 'GET', `/api/history/${tableId}`, host);
     assert.equal(response.json<LedgerView>().entries[0].amountMinor, 1234);
   }
+});
+
+test('legacy consent requires a newer opt-in after upgrading, even on the original channel', async (t) => {
+  let h = await harness({ env: { FLUXER_BOT_COMMANDS: 'true', FLUXER_CHANNEL_ID: CHANNEL_ID } });
+  t.after(() => h.close());
+  await signIn(h, '1001');
+  const { tableId } = h.tables.create('1001');
+  configureTable(h, tableId);
+  assert.ok(
+    h.play.command('1001', tableId, 'legacy-buy', {
+      type: 'buyin',
+      userId: '1001',
+      amountMinor: 1000,
+      currency: 'USD',
+      chips: 1000,
+    }).ok,
+  );
+  h.db.exec(`DROP TABLE fluxer_identity;
+    ALTER TABLE poker_leaderboard_opt_in DROP COLUMN scope;
+    INSERT INTO poker_leaderboard_opt_in VALUES ('1001', 1, '5000');
+    PRAGMA user_version = 12`);
+  h = await h.restart();
+  const message = { guild_id: GUILD_ID, channel_id: CHANNEL_ID, type: 0, author: { id: '1001' } };
+  await h.bot.receive({ ...message, id: '5000', content: '!pokerleaderboard opt-in' });
+  await h.bot.receive({ ...message, id: '5001', content: '!pokerleaderboard' });
+  assert.match(h.fake.messages.at(-1)!.content, /Nobody is sharing/);
+  await h.bot.receive({ ...message, id: '5002', content: '!pokerleaderboard opt-in' });
+  await h.bot.receive({ ...message, id: '5003', content: '!pokerleaderboard' });
+  assert.match(h.fake.messages.at(-1)!.content, /Player 1 — In 1000/);
+});
+
+test('restore rejects a symlink whose target has WAL sidecars', (t) => {
+  if (process.platform === 'win32') return;
+  const scratch = mkdtempSync(join(tmpdir(), 'pokerbot-restore-link-'));
+  const live = join(scratch, 'live.sqlite');
+  const db = openDatabase(live);
+  t.after(() => db.close());
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  db.exec("INSERT INTO users (id, name, updated_at) VALUES ('1001', 'Player 1', 0)");
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  db.prepare("INSERT INTO users (id, name, updated_at) VALUES ('1002', 'Player 2', 0)").run();
+  assert.ok(existsSync(live + '-wal'));
+  const link = join(scratch, 'link.sqlite');
+  symlinkSync(live, link);
+  const destination = join(scratch, 'restored.sqlite');
+  assert.throws(() => cli('restore', link, destination), /sidecars/);
+  assert.equal(existsSync(destination), false);
 });
 
 test('an online SQLite backup restores real sessions, ledger deduplication, and a paused hand', async (t) => {
@@ -143,7 +196,16 @@ test('an online SQLite backup restores real sessions, ledger deduplication, and 
   assert.throws(() => cli('restore', invalid, join(scratch, 'invalid.sqlite')));
   assert.equal(existsSync(join(scratch, 'invalid.sqlite')), false);
 
-  const restored = await harness({ dir: restoredDir });
+  const image = openDatabase(destination);
+  try {
+    for (const override of [{ FLUXER_ORIGIN: 'https://other.example' }, { FLUXER_GUILD_ID: '101' }]) {
+      const config = loadConfig({ ...env(live.fake.origin, destination), ...override });
+      await assert.rejects(buildApp({ config, db: image, logger: false }), /different Fluxer instance or guild/);
+    }
+  } finally {
+    image.close();
+  }
+  const restored = await harness({ dir: restoredDir, fake: live.fake, env: { FLUXER_CHANNEL_ID: '301' } });
   closeRestored = () => restored.close();
   assert.equal((await request(restored, 'GET', '/api/session', guest)).json().user.id, '1002');
   const after = (await request(restored, 'GET', path, host)).json<Snapshot>();

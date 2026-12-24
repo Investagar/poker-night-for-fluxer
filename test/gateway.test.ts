@@ -6,7 +6,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { Fluxer } from '../server/fluxer.ts';
 import { FluxerGateway } from '../server/gateway.ts';
 import { loadConfig } from '../server/config.ts';
-import { BOT_TOKEN, FakeFluxer, type FakeMessage, GUILD_ID } from './fake-fluxer.ts';
+import { BOT_TOKEN, CHANNEL_ID, FakeFluxer, type FakeMessage, GUILD_ID } from './fake-fluxer.ts';
 import { env, harness } from './helpers.ts';
 
 interface Payload {
@@ -34,6 +34,8 @@ interface Connection {
   /** Resolves to the next client payload matching the predicate. */
   next(predicate?: (payload: Payload) => boolean, timeoutMs?: number): Promise<Payload>;
   send(payload: Payload): void;
+  /** Wait for the client to receive all preceding frames, including dispatches queued behind a slow handler. */
+  flush(): Promise<void>;
   close(code: number, reason: string): Promise<void>;
   /** Resolves when the client closes this socket, with its close code. */
   closed(): Promise<number>;
@@ -84,6 +86,10 @@ function gatewayServer(): Promise<GatewayServer> {
       },
       send(payload: Payload): void {
         socket.send(JSON.stringify(payload));
+      },
+      async flush() {
+        socket.ping();
+        await once(socket, 'pong');
       },
       close(code: number, reason: string): Promise<void> {
         socket.close(code, reason);
@@ -262,6 +268,226 @@ test('gateway resumes an established session after the server goes away', { time
   assert.equal(field(resume, 'session_id'), 'sess-going-away');
   assert.equal(field(resume, 'seq'), 7);
   assert.equal(downCalls, 0);
+});
+
+test('gateway acknowledges dispatches only after async processing in order', { timeout: 15_000 }, async (t) => {
+  const server = await gatewayServer();
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const finished = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  const gw = new FluxerGateway(
+    server.url,
+    'bot-token-123',
+    async (data) => {
+      const id = String(field({ op: 0, d: data }, 'id') ?? '');
+      seen.push(`start:${id}`);
+      if (id === 'm2') {
+        started.resolve();
+        await release.promise;
+      }
+      seen.push(`end:${id}`);
+      if (id === 'm3') finished.resolve();
+    },
+    () => {},
+  );
+  t.after(async () => {
+    gw.stop();
+    await server.close();
+  });
+  gw.start();
+  const conn = await server.nextConnection();
+  await conn.next((p) => p.op === 2);
+  conn.send({ op: 0, t: 'READY', s: 1, d: { session_id: 'sess-async' } });
+  conn.send({ op: 0, t: 'MESSAGE_CREATE', s: 2, d: { id: 'm2' } });
+  conn.send({ op: 0, t: 'MESSAGE_CREATE', s: 3, d: { id: 'm3' } });
+  await started.promise;
+  const pendingBeat = await conn.next((p) => p.op === 1);
+  assert.equal(pendingBeat.d, 1, 'an unfinished command is not acknowledged in heartbeats');
+  assert.deepEqual(seen, ['start:m2'], 'later dispatches wait for the earlier handler');
+  release.resolve();
+  await finished.promise;
+  assert.deepEqual(seen, ['start:m2', 'end:m2', 'start:m3', 'end:m3']);
+  const doneBeat = await conn.next((p) => p.op === 1 && p.d === 3);
+  assert.equal(doneBeat.d, 3);
+});
+
+test('Resume waits for a running handler and does not execute its replay twice', { timeout: 10000 }, async (t) => {
+  const server = await gatewayServer();
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const seen: unknown[] = [];
+  const gw = new FluxerGateway(
+    server.url,
+    BOT_TOKEN,
+    async (data) => {
+      seen.push(data);
+      if (data === 'pending') {
+        started.resolve();
+        await release.promise;
+      }
+    },
+    () => {},
+  );
+  t.after(async () => {
+    release.resolve();
+    gw.stop();
+    await server.close();
+  });
+  gw.start();
+  const first = await server.nextConnection();
+  await first.next((p) => p.op === 2);
+  first.send({ op: 0, t: 'READY', s: 1, d: { session_id: 'overlap' } });
+  const pending = { op: 0, t: 'MESSAGE_CREATE', s: 2, d: 'pending' };
+  first.send(pending);
+  await started.promise;
+  await first.close(4000, 'reconnect');
+  const second = await server.nextConnection();
+  assert.equal(field(await second.next((p) => p.op === 6), 'seq'), 1);
+  second.send(pending);
+  second.send({ op: 0, t: 'MESSAGE_CREATE', s: 3, d: 'next' });
+  second.send({ op: 0, t: 'RESUMED', s: 3 });
+  await second.flush();
+  assert.deepEqual(seen, ['pending']);
+  assert.equal((await second.next((p) => p.op === 1)).d, 1);
+  release.resolve();
+  await second.next((p) => p.op === 1 && p.d === 3);
+  assert.deepEqual(seen, ['pending', 'next']);
+});
+
+test('Gateway backlog overflow resumes without acknowledging queued messages', { timeout: 10000 }, async (t) => {
+  const server = await gatewayServer();
+  const release = Promise.withResolvers<void>();
+  const seen: unknown[] = [];
+  const gw = new FluxerGateway(
+    server.url,
+    BOT_TOKEN,
+    async (data) => {
+      seen.push(data);
+      await release.promise;
+    },
+    () => {},
+  );
+  t.after(async () => {
+    release.resolve();
+    gw.stop();
+    await server.close();
+  });
+  gw.start();
+  const first = await server.nextConnection();
+  await first.next((p) => p.op === 2);
+  first.send({ op: 0, t: 'READY', s: 1, d: { session_id: 'backlog' } });
+  for (let s = 2; s <= 4099; s++) first.send({ op: 0, t: 'MESSAGE_CREATE', s, d: s });
+  assert.equal(await first.closed(), 4000);
+  const second = await server.nextConnection();
+  assert.equal(field(await second.next((p) => p.op === 6), 'seq'), 1);
+  second.send({ op: 0, t: 'MESSAGE_CREATE', s: 2, d: 2 });
+  second.send({ op: 0, t: 'MESSAGE_CREATE', s: 3, d: 3 });
+  release.resolve();
+  await second.next((p) => p.op === 1 && p.d === 3);
+  assert.deepEqual(seen, [2, 3]);
+});
+
+test(
+  'a queued withdrawal stops an in-flight multi-part leaderboard before later posts',
+  { timeout: 10000 },
+  async (t) => {
+    const server = await gatewayServer();
+    const fake = new FakeFluxer([{ id: '1001', username: 'reader' }]);
+    fake.gateway = server.url;
+    const h = await harness({ fake, env: { FLUXER_BOT_COMMANDS: 'true', FLUXER_CHANNEL_ID: CHANNEL_ID } });
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    t.after(async () => {
+      release.resolve();
+      await h.close();
+      await server.close();
+    });
+    h.db.exec(`WITH RECURSIVE players(n) AS (VALUES(2000) UNION ALL SELECT n+1 FROM players WHERE n<2119)
+    INSERT INTO users(id, name, updated_at) SELECT n, 'Player'||n, 0 FROM players;
+    INSERT INTO tables(id, host_id, created_at) VALUES('t', '2000', 0);
+    INSERT INTO commands(table_id, user_id, command_id, payload_hash, result, created_at)
+      SELECT 't', id, 'buy', 'hash', 'ok', 0 FROM users;
+    INSERT INTO ledger_entries(table_id, user_id, actor_id, command_id, kind, amount_minor, currency, chips, created_at)
+      SELECT 't', id, id, 'buy', 'buy-in', 1000, 'USD', 1, 0 FROM users;`);
+    h.db
+      .prepare('INSERT INTO poker_leaderboard_opt_in SELECT id, 1, id, ? FROM users')
+      .run(`${fake.origin}|${GUILD_ID}|${CHANNEL_ID}`);
+    const post = h.fluxer.postMessage.bind(h.fluxer);
+    t.mock.method(h.fluxer, 'postMessage', async (channel: string, text: string, nonce: string) => {
+      if (nonce === '5000-0') {
+        started.resolve();
+        await release.promise;
+      }
+      return post(channel, text, nonce);
+    });
+    h.bot.start();
+    const conn = await server.nextConnection();
+    await conn.next((p) => p.op === 2);
+    conn.send({ op: 0, t: 'READY', s: 1, d: { session_id: 'withdraw' } });
+    const command = { guild_id: GUILD_ID, channel_id: CHANNEL_ID, type: 0 };
+    conn.send({
+      op: 0,
+      t: 'MESSAGE_CREATE',
+      s: 2,
+      d: { ...command, id: '5000', author: { id: '1001' }, content: '!pokerleaderboard' },
+    });
+    await started.promise;
+    conn.send({
+      op: 0,
+      t: 'MESSAGE_CREATE',
+      s: 3,
+      d: { ...command, id: '5001', author: { id: '2119' }, content: '!pokerleaderboard opt-out' },
+    });
+    await conn.flush();
+    release.resolve();
+    await conn.next((p) => p.op === 1 && p.d === 3);
+    assert.deepEqual(
+      fake.messages.map((message) => message.nonce),
+      ['5000-0', '5001'],
+    );
+    assert.doesNotMatch(fake.messages[0].content, /Player2119/);
+    assert.match(fake.messages[1].content, /Opted out/);
+  },
+);
+
+test('gateway resumes an unprocessed command after its handler fails', { timeout: 15_000 }, async (t) => {
+  const server = await gatewayServer();
+  const seen: string[] = [];
+  const replayed = Promise.withResolvers<void>();
+  let fail = true;
+  const gw = new FluxerGateway(
+    server.url,
+    'bot-token-123',
+    async (data) => {
+      const id = String(field({ op: 0, d: data }, 'id') ?? '');
+      seen.push(id);
+      if (id === 'm2' && fail) {
+        fail = false;
+        throw new Error('provider failed');
+      }
+      replayed.resolve();
+    },
+    () => {},
+  );
+  t.after(async () => {
+    gw.stop();
+    await server.close();
+  });
+  gw.start();
+  const conn = await server.nextConnection();
+  await conn.next((p) => p.op === 2);
+  conn.send({ op: 0, t: 'READY', s: 1, d: { session_id: 'sess-retry' } });
+  conn.send({ op: 0, t: 'MESSAGE_CREATE', s: 2, d: { id: 'm2' } });
+  assert.equal(await conn.closed(), 4000, 'a failed handler closes with a resumable code');
+  const resumed = await server.nextConnection();
+  const resume = await resumed.next((p) => p.op === 6);
+  assert.equal(field(resume, 'session_id'), 'sess-retry');
+  assert.equal(field(resume, 'seq'), 1, 'the failed command stays unacknowledged');
+  resumed.send({ op: 0, t: 'MESSAGE_CREATE', s: 2, d: { id: 'm2' } });
+  resumed.send({ op: 0, t: 'RESUMED', s: 2 });
+  await replayed.promise;
+  assert.deepEqual(seen, ['m2', 'm2']);
 });
 
 test(

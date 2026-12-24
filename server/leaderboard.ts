@@ -15,13 +15,20 @@ interface CurrencyTotals {
   outMinor: bigint;
 }
 
+interface ReplyProgress {
+  response_hash: string | null;
+  next_chunk: number;
+}
+
 export class PokerLeaderboard {
   private readonly db: DatabaseSync;
-  private readonly sending = new Set<string>();
+  private readonly scope: string;
+  private readonly sending = new Map<string, Promise<void>>();
   private withdrawals = 0;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: DatabaseSync, scope = '') {
     this.db = db;
+    this.scope = scope;
   }
 
   setOptIn(userId: string, enabled: boolean, messageId: string): boolean {
@@ -30,50 +37,84 @@ export class PokerLeaderboard {
     const changed =
       this.db
         .prepare(
-          `INSERT INTO poker_leaderboard_opt_in (user_id, enabled, message_id) VALUES (?, ?, ?)
-      ON CONFLICT (user_id) DO UPDATE SET enabled = excluded.enabled, message_id = excluded.message_id
+          `INSERT INTO poker_leaderboard_opt_in (user_id, enabled, message_id, scope) VALUES (?, ?, ?, ?)
+      ON CONFLICT (user_id) DO UPDATE SET
+        enabled = excluded.enabled, message_id = excluded.message_id, scope = excluded.scope
       WHERE length(excluded.message_id) > length(message_id)
          OR (length(excluded.message_id) = length(message_id) AND excluded.message_id > message_id)`,
         )
-        .run(userId, enabled ? 1 : 0, messageId).changes !== 0;
+        .run(userId, enabled ? 1 : 0, messageId, this.scope).changes !== 0;
     if (changed && !enabled) this.withdrawals += 1;
     return changed;
   }
 
+  isCurrent(userId: string, messageId: string): boolean {
+    return Boolean(
+      this.db
+        .prepare('SELECT 1 FROM poker_leaderboard_opt_in WHERE user_id = ? AND scope = ? AND message_id = ?')
+        .get(userId, this.scope, messageId),
+    );
+  }
+
   /** Resume only an unchanged reply. Never store names or cash totals in the replay log. */
   async reply(messageId: string, post: (content: string, nonce: string) => Promise<boolean>): Promise<void> {
-    if (this.sending.has(messageId)) return;
-    const previous = this.db
-      .prepare('SELECT response_hash, next_chunk FROM bot_leaderboard_commands WHERE message_id = ?')
-      .get(messageId);
-    if (previous?.response_hash === null) return; // Already delivered.
-
-    const messages = this.messages();
-    const empty = messages.length === 0;
-    if (empty) messages.push(EMPTY);
-    const hash = createHash('sha256').update(JSON.stringify(messages)).digest('base64url');
-    if (previous) {
-      if (previous.response_hash !== hash) return;
-    } else {
-      this.db
-        .prepare('INSERT INTO bot_leaderboard_commands (message_id, response_hash) VALUES (?, ?)')
-        .run(messageId, hash);
-    }
-
-    const withdrawals = this.withdrawals;
-    this.sending.add(messageId);
-    try {
-      const confirm = this.db.prepare(
-        'UPDATE bot_leaderboard_commands SET next_chunk = ?, response_hash = ? WHERE message_id = ?',
-      );
-      for (let i = Number(previous?.next_chunk ?? 0); i < messages.length; i++) {
-        if (!(await post(messages[i], empty ? messageId : `${messageId}-${i}`))) return;
-        confirm.run(i + 1, i + 1 === messages.length ? null : hash, messageId);
-        // A withdrawal while the request was in flight invalidates the remaining chunks.
-        if (withdrawals !== this.withdrawals) return;
+    for (;;) {
+      const active = this.sending.get(messageId);
+      if (active) {
+        try {
+          await active;
+          return;
+        } catch {
+          // The in-flight attempt failed after the checkpoint; retry from the last confirmed chunk.
+          continue;
+        }
       }
-    } finally {
-      this.sending.delete(messageId);
+      const previous = this.db
+        .prepare('SELECT response_hash, next_chunk FROM bot_leaderboard_commands WHERE message_id = ?')
+        .get(messageId) as ReplyProgress | undefined;
+      if (previous?.response_hash === null) return; // Already delivered.
+
+      const messages = this.messages();
+      const empty = messages.length === 0;
+      if (empty) messages.push(EMPTY);
+      const hash = createHash('sha256').update(JSON.stringify(messages)).digest('base64url');
+      if (previous) {
+        if (previous.response_hash !== hash) return;
+      } else {
+        this.db
+          .prepare('INSERT INTO bot_leaderboard_commands (message_id, response_hash) VALUES (?, ?)')
+          .run(messageId, hash);
+      }
+
+      const withdrawals = this.withdrawals;
+      const attempt = this.deliver(messageId, messages, empty, hash, previous, withdrawals, post);
+      this.sending.set(messageId, attempt);
+      try {
+        await attempt;
+      } finally {
+        if (this.sending.get(messageId) === attempt) this.sending.delete(messageId);
+      }
+      return;
+    }
+  }
+
+  private async deliver(
+    messageId: string,
+    messages: string[],
+    empty: boolean,
+    hash: string,
+    previous: ReplyProgress | undefined,
+    withdrawals: number,
+    post: (content: string, nonce: string) => Promise<boolean>,
+  ): Promise<void> {
+    const confirm = this.db.prepare(
+      'UPDATE bot_leaderboard_commands SET next_chunk = ?, response_hash = ? WHERE message_id = ?',
+    );
+    for (let i = Number(previous?.next_chunk ?? 0); i < messages.length; i++) {
+      if (!(await post(messages[i], empty ? messageId : `${messageId}-${i}`))) return;
+      confirm.run(i + 1, i + 1 === messages.length ? null : hash, messageId);
+      // A withdrawal while the request was in flight invalidates the remaining chunks.
+      if (withdrawals !== this.withdrawals) return;
     }
   }
 
@@ -85,12 +126,12 @@ export class PokerLeaderboard {
       FROM poker_leaderboard_opt_in o
       JOIN ledger_entries e ON e.user_id = o.user_id
       JOIN users u ON u.id = e.user_id
-      WHERE o.enabled = 1 AND ${effectiveReceipt('e')}
+      WHERE o.enabled = 1 AND o.scope = ? AND ${effectiveReceipt('e')}
       GROUP BY e.table_id, e.user_id, e.currency`);
     // SQLite sums per table; accumulate across tables with exact integers.
     statement.setReadBigInts(true);
     const currencies = new Map<string, Map<string, CurrencyTotals>>();
-    for (const row of statement.iterate() as unknown as Iterable<CurrencyTotals>) {
+    for (const row of statement.iterate(this.scope) as unknown as Iterable<CurrencyTotals>) {
       let players = currencies.get(row.currency);
       if (!players) {
         players = new Map();

@@ -194,6 +194,16 @@ const migrations: (string | ((db: DatabaseSync) => void))[] = [
     next_chunk INTEGER NOT NULL DEFAULT 0
   ) STRICT;
   `,
+  `
+  ALTER TABLE poker_leaderboard_opt_in ADD COLUMN scope TEXT NOT NULL DEFAULT '';
+  `,
+  `
+  CREATE TABLE fluxer_identity (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    origin TEXT NOT NULL,
+    guild_id TEXT NOT NULL
+  ) STRICT;
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;
@@ -215,6 +225,22 @@ export function openDatabase(path: string): DatabaseSync {
     });
   }
   return db;
+}
+
+/** Legacy databases adopt their existing deployment on first startup. Channel changes do not change user IDs. */
+export function bindIdentity(db: DatabaseSync, origin: string, guildId: string): void {
+  transaction(db, () => {
+    const identity = db.prepare('SELECT origin, guild_id FROM fluxer_identity').get();
+    if (identity?.origin === origin && identity.guild_id === guildId) return;
+    const prefix = `${origin}|${guildId}|`;
+    if (
+      identity ||
+      db.prepare("SELECT 1 FROM poker_leaderboard_opt_in WHERE scope != '' AND instr(scope, ?) != 1").get(prefix)
+    ) {
+      throw new Error('This database belongs to a different Fluxer instance or guild. Use a separate database.');
+    }
+    db.prepare('INSERT INTO fluxer_identity (singleton, origin, guild_id) VALUES (1, ?, ?)').run(origin, guildId);
+  });
 }
 
 /** First column of the first row as a number, e.g. `SELECT count(*) ...`. */

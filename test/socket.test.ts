@@ -82,6 +82,48 @@ test('unknown messages are rejected and oversized messages close the socket', as
   assert.equal((await socket.closed).code, 1009);
 });
 
+test('a stalled membership check bounds queued socket commands', { timeout: 5000 }, async (t) => {
+  const local = await harness({ dealer: () => 1 });
+  t.after(() => local.close());
+  const localPort = await listen(local);
+  const cookie = await signIn(local, '1001');
+  const created = (await request(local, 'POST', '/api/tables', cookie)).json<{ tableId: string }>();
+  const socket = await connect(localPort, created.tableId, { origin: ORIGIN, cookie });
+  t.after(() => socket.ws.close());
+  await socket.next((message) => message.type === 'snapshot');
+  local.clock.now += 31_000;
+  const checking = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  local.fake.onMemberCheck = async () => {
+    checking.resolve();
+    await release.promise;
+  };
+  try {
+    socket.ws.send(
+      JSON.stringify({
+        v: PROTOCOL_VERSION,
+        type: 'command',
+        id: 'queued-0000',
+        command: { type: 'stop' },
+      }),
+    );
+    await checking.promise;
+    for (let i = 1; i < 33; i += 1) {
+      socket.ws.send(
+        JSON.stringify({
+          v: PROTOCOL_VERSION,
+          type: 'command',
+          id: `queued-${String(i).padStart(4, '0')}`,
+          command: { type: 'stop' },
+        }),
+      );
+    }
+    assert.deepEqual(await socket.closed, { code: 1008, reason: 'Too many pending messages' });
+  } finally {
+    release.resolve();
+  }
+});
+
 test('logout closes that session’s sockets', async () => {
   const cookie = await signIn(h, '1001');
   const socket = await connect(port, tableId, { origin: ORIGIN, cookie });

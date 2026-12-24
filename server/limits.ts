@@ -49,8 +49,12 @@ export function clientAddress(
       .split(',')
       .map((part) => normalize(part.trim()))
       .filter(Boolean);
-    if (chain.length <= 16 && chain.every((part) => isIP(part))) {
-      for (let i = chain.length - 1; i >= 0 && trusted(address, proxies); i -= 1) address = chain[i];
+    if (chain.length <= 16) {
+      for (let i = chain.length - 1; i >= 0 && trusted(address, proxies); i -= 1) {
+        const hop = chain[i];
+        if (!isIP(hop)) break;
+        address = hop;
+      }
     }
   }
   if (isIP(address) === 6) {

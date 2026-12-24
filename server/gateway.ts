@@ -9,7 +9,7 @@ import { WebSocket } from 'ws';
 type Json = Record<string, unknown>;
 
 /** Called only for MESSAGE_CREATE dispatches after READY, in sequence order. */
-export type DispatchHandler = (data: unknown) => void;
+export type DispatchHandler = (data: unknown) => void | Promise<void>;
 
 const OPCODE = {
   DISPATCH: 0,
@@ -31,6 +31,9 @@ const BACKOFF_MS = 5_000;
 const BACKOFF_CEILING_MS = 60_000;
 /** An Identify or Resume the Gateway holds without a reply is retried after this. */
 const AUTH_TIMEOUT_MS = 30_000;
+// Bound both tiny dispatch bursts and large message bodies, within Fluxer's replay window.
+const MAX_PENDING_DISPATCHES = 4096;
+const MAX_PENDING_BYTES = 16 * 1024 * 1024;
 
 export class FluxerGateway {
   private readonly url: URL;
@@ -48,11 +51,25 @@ export class FluxerGateway {
   private connectAttempt = 0;
   /** True once this connection sent Identify or Resume; a dial failure never gets there. */
   private handshake = false;
-  /** Last dispatch sequence this client has fully handed to the application. */
+  /** Last dispatch sequence this client has fully processed. */
   private seq = 0;
   private sessionId = '';
+  /** Dispatches wait in order until their handler settles so heartbeats never acknowledge pending work. */
+  private readonly queue = new Map<number, { data: unknown; bytes: number }>();
+  private readonly onQueued?: (data: unknown) => void;
+  private queuedBytes = 0;
+  private lastQueuedSeq = 0;
+  private activeSeq = 0;
+  private pumpRunning = false;
+  private generation = 0;
 
-  constructor(url: string, token: string, onDispatch: DispatchHandler, onDown: () => void) {
+  constructor(
+    url: string,
+    token: string,
+    onDispatch: DispatchHandler,
+    onDown: () => void,
+    onQueued?: (data: unknown) => void,
+  ) {
     if (!url) throw new Error('FluxerGateway requires a gateway URL');
     let parsed: URL;
     try {
@@ -65,6 +82,7 @@ export class FluxerGateway {
     this.url = parsed;
     this.token = token;
     this.onDispatch = onDispatch;
+    this.onQueued = onQueued;
     this.onDown = onDown;
   }
 
@@ -81,8 +99,7 @@ export class FluxerGateway {
     this.closed = true;
     this.clearTimers();
     // A client close with 1000 ends the session server-side, so drop session state with it.
-    this.sessionId = '';
-    this.seq = 0;
+    this.endSession();
     this.socket?.close(1000, 'client stop');
     this.socket = undefined;
   }
@@ -99,12 +116,14 @@ export class FluxerGateway {
       this.heartbeatMs = 0;
     });
     socket.on('message', (chunk: Buffer) => {
-      if (this.socket !== socket) return;
+      if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
+      let payload: unknown;
       try {
-        this.receive(JSON.parse(chunk.toString('utf8')));
+        payload = JSON.parse(chunk.toString('utf8'));
       } catch {
-        // Ignore a frame that is not valid JSON; the Gateway never sends one.
+        return;
       }
+      this.receive(payload, chunk.byteLength);
     });
     socket.on('close', (code: number) => {
       if (this.socket === socket) this.handleClose(code);
@@ -122,7 +141,7 @@ export class FluxerGateway {
     return url.toString();
   }
 
-  private receive(payload: unknown): void {
+  private receive(payload: unknown, bytes: number): void {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
     const { op, d, s, t } = payload as { op?: unknown; d?: unknown; s?: unknown; t?: unknown };
     if (typeof op !== 'number') return;
@@ -147,10 +166,27 @@ export class FluxerGateway {
             if (typeof id === 'string' && id) this.sessionId = id;
           }
         }
-        if (typeof s !== 'number' || !Number.isSafeInteger(s) || s <= this.seq) return;
-        this.seq = s;
-        // READY and RESUMED are consumed above; replayed events arrive before RESUMED.
-        if (t === 'MESSAGE_CREATE') this.onDispatch(d);
+        if (typeof s !== 'number' || !Number.isSafeInteger(s) || s <= this.seq || s <= this.lastQueuedSeq) return;
+        // Ignore non-message payloads without acknowledging past an unfinished command.
+        if (t !== 'MESSAGE_CREATE') {
+          this.lastQueuedSeq = s;
+          if (!this.activeSeq && !this.queue.size) this.seq = s;
+          return;
+        }
+        try {
+          if (this.pumpRunning) this.onQueued?.(d);
+        } catch {
+          this.socket?.close(4000, 'dispatch failed');
+          return;
+        }
+        if (this.queue.size >= MAX_PENDING_DISPATCHES || this.queuedBytes + bytes > MAX_PENDING_BYTES) {
+          this.socket?.close(4000, 'dispatch backlog');
+          return;
+        }
+        this.lastQueuedSeq = s;
+        this.queue.set(s, { data: d, bytes });
+        this.queuedBytes += bytes;
+        if (!this.pumpRunning) void this.drainQueue();
         return;
       }
       case OPCODE.HEARTBEAT:
@@ -168,8 +204,7 @@ export class FluxerGateway {
         return;
       case OPCODE.INVALID_SESSION:
         // d: false: the session cannot resume, but the socket stays open for a fresh Identify.
-        this.sessionId = '';
-        this.seq = 0;
+        this.endSession();
         this.sendIdentify();
         return;
       default:
@@ -225,13 +260,55 @@ export class FluxerGateway {
     this.reconnectTimer = undefined;
   }
 
+  private discardPending(): void {
+    this.queue.clear();
+    this.queuedBytes = 0;
+    // A resumable disconnect does not cancel application I/O. Its replay must wait for that same result.
+    this.lastQueuedSeq = this.activeSeq || this.seq;
+  }
+
+  private endSession(): void {
+    this.generation += 1;
+    this.sessionId = '';
+    this.seq = 0;
+    this.activeSeq = 0;
+    this.discardPending();
+  }
+
+  private async drainQueue(): Promise<void> {
+    this.pumpRunning = true;
+    try {
+      while (this.socket?.readyState === WebSocket.OPEN && this.queue.size) {
+        const [seq, item] = this.queue.entries().next().value!;
+        this.queue.delete(seq);
+        this.queuedBytes -= item.bytes;
+        const generation = this.generation;
+        this.activeSeq = seq;
+        try {
+          await this.onDispatch(item.data);
+        } catch {
+          if (generation !== this.generation) continue;
+          this.activeSeq = 0;
+          this.discardPending();
+          this.socket?.close(4000, 'dispatch failed');
+          return;
+        }
+        if (generation !== this.generation) continue;
+        this.activeSeq = 0;
+        this.seq = this.queue.size ? seq : this.lastQueuedSeq;
+      }
+    } finally {
+      this.pumpRunning = false;
+    }
+  }
+
   private handleClose(code: number): void {
     this.clearTimers();
     this.socket = undefined;
+    this.discardPending();
     if (this.closed) return;
     if (CLOSE_FATAL.has(code) || code === 1000) {
-      this.sessionId = '';
-      this.seq = 0;
+      this.endSession();
       this.onDown();
       return;
     }

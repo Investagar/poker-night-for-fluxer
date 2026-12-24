@@ -205,6 +205,8 @@ test('auth routes are rate limited per client address with Retry-After', async (
     const blocked = await login('203.0.113.9');
     assert.equal(blocked.headers.location, '/?auth=busy', 'navigations land on the page notice');
     assert.ok(Number(blocked.headers['retry-after']) >= 1);
+    const encoded = await limited.app.inject({ method: 'GET', url: '/%61uth/login', remoteAddress: '203.0.113.9' });
+    assert.equal(encoded.headers.location, '/?auth=busy', 'equivalent route spellings share the auth limit');
     const logout = await limited.app.inject({
       method: 'POST',
       url: '/auth/logout',
@@ -226,6 +228,7 @@ test('forwarded addresses are trusted only from configured proxies; IPv6 is grou
   assert.equal(clientAddress('203.0.113.1', '198.51.100.7', proxies), '203.0.113.1');
   assert.equal(clientAddress('::ffff:10.0.0.2', '198.51.100.8', proxies), '198.51.100.8');
   assert.equal(clientAddress('10.0.0.2', 'garbage', proxies), '10.0.0.2');
+  assert.equal(clientAddress('10.0.0.2', 'garbage, 198.51.100.9', proxies), '198.51.100.9');
   assert.equal(clientAddress('2001:db8:1:2:aaaa::1', undefined, proxies), '2001:db8:1:2::/64');
   assert.equal(clientAddress('2001:db8:1:2:bbbb::9', undefined, proxies), '2001:db8:1:2::/64');
 });

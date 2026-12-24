@@ -13,6 +13,14 @@ const ROOM = '!pokernight';
 const RANKING = '!pokerleaderboard';
 const OPT_IN = `${RANKING} opt-in`;
 const OPT_OUT = `${RANKING} opt-out`;
+const MAX_COMMAND_ATTEMPTS = 3;
+
+interface Command {
+  id: string;
+  userId: string;
+  channel: string;
+  command: string;
+}
 
 /** Fluxer commands use the same table creator identity and ledger as the web app. */
 export class PokerBot {
@@ -21,10 +29,13 @@ export class PokerBot {
   private readonly tables: Tables;
   private readonly now: () => number;
   private readonly warn: (message: string) => void;
+  private readonly onNotMember: (userId: string) => void;
   private readonly leaderboard: PokerLeaderboard;
   private readonly perUser = new RateLimiter(6, 5);
   private readonly global = new RateLimiter(30, 12, 1);
   private gateway: FluxerGateway | undefined;
+  // Ordered dispatch means only the failed head of the stream can be awaiting replay.
+  private retry?: { id: string; attempts: number };
   private stopped = false;
 
   constructor(
@@ -34,13 +45,15 @@ export class PokerBot {
     tables: Tables,
     now: () => number,
     warn: (message: string) => void,
+    onNotMember: (userId: string) => void,
   ) {
     this.config = config;
     this.fluxer = fluxer;
     this.tables = tables;
     this.now = now;
     this.warn = warn;
-    this.leaderboard = new PokerLeaderboard(db);
+    this.onNotMember = onNotMember;
+    this.leaderboard = new PokerLeaderboard(db, `${config.fluxerOrigin}|${config.guildId}|${config.channelId ?? ''}`);
   }
 
   start(): void {
@@ -52,10 +65,13 @@ export class PokerBot {
     this.gateway = new FluxerGateway(
       this.fluxer.gateway,
       this.config.botToken,
-      (data) => {
-        void this.receive(data).catch(() => this.warn('A Fluxer poker command could not be completed.'));
-      },
+      (data) => this.receive(data),
       () => this.warn('Fluxer command Gateway disconnected; web play remains enabled.'),
+      (data) => {
+        // Withdraw immediately, even during a multi-post reply. Keep the confirmation and ACK in sequence.
+        const entry = this.parseCommand(data);
+        if (entry?.command === OPT_OUT) this.leaderboard.setOptIn(entry.userId, false, entry.id);
+      },
     );
     this.gateway.start();
   }
@@ -65,7 +81,7 @@ export class PokerBot {
     this.gateway?.stop();
   }
 
-  async receive(data: unknown): Promise<void> {
+  private parseCommand(data: unknown): Command | undefined {
     if (this.stopped || !this.config.botCommands || !isRecord(data) || data.guild_id !== this.config.guildId) return;
     const { id, channel_id: channel, content, author, type, flags } = data;
     if (
@@ -90,13 +106,37 @@ export class PokerBot {
       (channel !== this.config.channelId || (command !== RANKING && command !== OPT_IN && command !== OPT_OUT))
     )
       return;
+    return { id, userId: author.id, channel, command };
+  }
+
+  async receive(data: unknown): Promise<void> {
+    const entry = this.parseCommand(data);
+    if (!entry) return;
+    const { id, userId, command } = entry;
+    const attempts = this.retry?.id === id ? this.retry.attempts : 0;
+    if (command === OPT_OUT && !this.leaderboard.setOptIn(userId, false, id) && !this.leaderboard.isCurrent(userId, id))
+      return;
     const now = this.now();
+    if (!attempts && (this.perUser.take(userId, now) || this.global.take('all', now))) return;
+    try {
+      await this.execute(entry, attempts > 0);
+      if (this.retry?.id === id) this.retry = undefined;
+    } catch (error) {
+      if (attempts + 1 >= MAX_COMMAND_ATTEMPTS) {
+        this.retry = undefined;
+        this.warn('A Fluxer poker command failed repeatedly; skipping it to continue processing commands.');
+        return;
+      }
+      this.retry = { id, attempts: attempts + 1 };
+      this.warn('A Fluxer poker command could not be completed; requesting replay.');
+      throw error;
+    }
+  }
+
+  private async execute({ id, userId, channel, command }: Command, retry: boolean): Promise<void> {
     if (command === OPT_OUT) {
-      // Revocation uses the authenticated Gateway author and happens even if a reply is rate limited.
-      if (!this.leaderboard.setOptIn(author.id, false, id)) return;
-      if (this.perUser.take(author.id, now) || this.global.take('all', now)) return;
       await this.fluxer.checkPostChannel(channel);
-      if (!this.stopped)
+      if (!this.stopped && this.leaderboard.isCurrent(userId, id))
         await this.fluxer.postMessage(
           channel,
           'Opted out of future leaderboard replies. Previously posted messages do not change.',
@@ -104,13 +144,14 @@ export class PokerBot {
         );
       return;
     }
-    if (this.perUser.take(author.id, now) || this.global.take('all', now)) return;
-
     let member: Member;
     try {
-      member = await this.fluxer.member(author.id);
+      member = await this.fluxer.member(userId);
     } catch (error) {
-      if (error instanceof Problem && error.code === 'not-member') return;
+      if (error instanceof Problem && error.code === 'not-member') {
+        this.onNotMember(userId);
+        return;
+      }
       throw error;
     }
     if (this.stopped) return;
@@ -122,7 +163,8 @@ export class PokerBot {
     await this.fluxer.checkPostChannel(channel);
     if (this.stopped) return;
     if (command === OPT_IN) {
-      if (!this.leaderboard.setOptIn(member.id, true, id)) return;
+      if (!this.leaderboard.setOptIn(member.id, true, id) && !(retry && this.leaderboard.isCurrent(member.id, id)))
+        return;
       await this.fluxer.postMessage(
         channel,
         'Opted in. Future leaderboard replies can show your name and recorded cash totals here. Use `!pokerleaderboard opt-out` to stop sharing.',

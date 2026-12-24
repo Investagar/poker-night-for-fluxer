@@ -7,6 +7,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest, 
 import { Auth, parseCookies, type Session } from './auth.ts';
 import { PokerBot } from './bot.ts';
 import type { Config } from './config.ts';
+import { bindIdentity } from './db.ts';
 import { Problem } from './errors.ts';
 import { Fluxer } from './fluxer.ts';
 import type { Card } from './game/cards.ts';
@@ -46,6 +47,7 @@ interface TableRoute {
 }
 
 const MAX_MESSAGE_BYTES = 4096;
+const MAX_PENDING_SOCKET_MESSAGES = 32;
 const HOST_GRACE_MS = 15_000;
 
 function historyCursor(value: unknown): number {
@@ -86,6 +88,7 @@ export async function buildApp({
   dealer,
   hostGraceMs = HOST_GRACE_MS,
 }: AppOptions): Promise<PokerApp> {
+  bindIdentity(db, config.fluxerOrigin, config.guildId);
   const fluxer = new Fluxer(config);
   const auth = new Auth(config, db, fluxer, now);
   const tables = new Tables(db, now);
@@ -97,6 +100,20 @@ export async function buildApp({
   const authLimit = new RateLimiter(30, 30);
   const authGlobalLimit = new RateLimiter(600, 100);
   const mutationLimit = new RateLimiter(120, 20);
+  const limitAuth = (request: FastifyRequest, reply: FastifyReply): boolean => {
+    const retry =
+      authLimit.take(
+        clientAddress(request.socket.remoteAddress, request.headers['x-forwarded-for'], config.trustedProxies),
+        now(),
+      ) || authGlobalLimit.take('all', now());
+    if (!retry) return false;
+    // Sign-in steps are browser navigations: show the page's notice rather than a JSON error.
+    if (request.method === 'GET') {
+      reply.header('retry-after', String(retry)).redirect('/?auth=busy', 302);
+      return true;
+    }
+    throw new Problem(429, 'rate-limited', 'Too many requests. Wait a moment and try again.', retry);
+  };
 
   const app = Fastify({
     logger,
@@ -173,7 +190,15 @@ export async function buildApp({
   };
   auth.onRevoked = (userId) => hub.close((connection) => connection.userId === userId, 4003, 'not-member');
   play.onError = (error) => app.log.error({ err: error }, 'table timer failed');
-  const bot = new PokerBot(config, db, fluxer, tables, now, (message) => app.log.warn(message));
+  const bot = new PokerBot(
+    config,
+    db,
+    fluxer,
+    tables,
+    now,
+    (message) => app.log.warn(message),
+    (userId) => auth.revokeMember(userId),
+  );
 
   const wsOrigin = config.publicOrigin.replace(/^http/, 'ws');
   app.addHook('onRequest', async (request, reply) => {
@@ -187,17 +212,6 @@ export async function buildApp({
     const encoding = request.headers['content-encoding'];
     if (encoding && encoding !== 'identity')
       throw new Problem(415, 'unsupported-encoding', 'Compressed request bodies are not accepted.');
-    if (request.url.startsWith('/auth/')) {
-      const retry =
-        authLimit.take(
-          clientAddress(request.socket.remoteAddress, request.headers['x-forwarded-for'], config.trustedProxies),
-          now(),
-        ) || authGlobalLimit.take('all', now());
-      // Sign-in steps are browser navigations: show the page's notice rather than a JSON error.
-      if (retry && request.method === 'GET')
-        return reply.header('retry-after', String(retry)).redirect('/?auth=busy', 302);
-      if (retry) throw new Problem(429, 'rate-limited', 'Too many requests. Wait a moment and try again.', retry);
-    }
     if (request.method !== 'GET' && request.method !== 'HEAD' && request.headers.origin !== config.publicOrigin) {
       throw new Problem(403, 'bad-origin', 'This request must come from the Poker Night page.');
     }
@@ -250,11 +264,13 @@ export async function buildApp({
   });
 
   app.get('/auth/login', async (request, reply) => {
+    if (limitAuth(request, reply)) return reply;
     const { location, cookie } = auth.login(parseCookies(request.headers.cookie).get(auth.flowCookie));
     return reply.header('set-cookie', cookie).header('cache-control', 'no-store').redirect(location, 302);
   });
 
   app.get<{ Querystring: Record<string, unknown> }>('/auth/callback', async (request, reply) => {
+    if (limitAuth(request, reply)) return reply;
     const cookies = parseCookies(request.headers.cookie);
     const setCookies = [auth.cookieHeader(auth.flowCookie, '', 0)];
     reply.header('cache-control', 'no-store');
@@ -275,6 +291,7 @@ export async function buildApp({
   });
 
   app.post('/auth/logout', async (request, reply) => {
+    if (limitAuth(request, reply)) return reply;
     const session = auth.session(request.headers.cookie);
     if (session) {
       const confirmed = isRecord(request.body) && request.body.confirm === true;
@@ -462,6 +479,7 @@ export async function buildApp({
         alive: true,
       };
       let queue = Promise.resolve();
+      let pendingMessages = 0;
       socket.on('message', (data, isBinary) => {
         if (isBinary) {
           socket.close(1003, 'Text messages only');
@@ -474,8 +492,16 @@ export async function buildApp({
           socket.close(1007, 'Invalid JSON');
           return;
         }
+        if (pendingMessages >= MAX_PENDING_SOCKET_MESSAGES) {
+          socket.close(1008, 'Too many pending messages');
+          return;
+        }
+        pendingMessages += 1;
         queue = queue
-          .then(() => handleMessage(connection, message))
+          .then(() => {
+            if (connection.socket.readyState !== connection.socket.OPEN) return;
+            return handleMessage(connection, message);
+          })
           .catch((error: unknown) => {
             request.log.error({ err: error }, 'command failed');
             hub.send(connection, {
@@ -484,6 +510,9 @@ export async function buildApp({
               code: 'internal',
               error: 'Something went wrong.',
             });
+          })
+          .finally(() => {
+            pendingMessages -= 1;
           });
       });
       hub.add(connection);

@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdtempSync,
   openSync,
+  realpathSync,
   rmSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -74,10 +75,11 @@ export function backupDatabase(source: string, destination: string): void {
 
 /** Offline only. The service must not be running at the destination path. */
 export function restoreDatabase(backup: string, destination: string): void {
-  if (SIDECARS.some((suffix) => exists(backup + suffix))) {
+  const source = realpathSync(backup);
+  if (SIDECARS.some((suffix) => exists(backup + suffix) || (source !== backup && exists(source + suffix)))) {
     throw new Error('Restore from a standalone backup, not a database with sidecars.');
   }
-  publish(destination, (tmp) => copyFileSync(backup, tmp));
+  publish(destination, (tmp) => copyFileSync(source, tmp));
 }
 
 if (import.meta.main) {

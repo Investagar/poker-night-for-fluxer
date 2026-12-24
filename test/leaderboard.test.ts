@@ -58,6 +58,17 @@ test('an old opt-in cannot make a player visible after opting out', (t) => {
   assert.deepEqual(board.messages(), []);
 });
 
+test('leaderboard consent is scoped to the configured community and channel', (t) => {
+  const { db, board } = harness();
+  t.after(() => db.close());
+  seed(db, [['1001', 'Alice']], [{ user: '1001', kind: 'buy-in', amountMinor: 1000 }]);
+  const channel = new PokerLeaderboard(db, 'https://fluxer.example|100|300');
+  channel.setOptIn('1001', true, '1001');
+  assert.match(channel.messages()[0] ?? '', /Alice — In 1000/);
+  assert.deepEqual(board.messages(), [], 'another scope never inherits consent');
+  assert.deepEqual(new PokerLeaderboard(db, 'https://fluxer.example|100|301').messages(), []);
+});
+
 test('only effective rows of opted-in players count, ranked by net with deterministic ties', (t) => {
   const { db, board } = harness();
   t.after(() => db.close());
@@ -230,6 +241,34 @@ test('interrupted rankings resume at the first unconfirmed chunk and stop on wit
     return true;
   });
   assert.deepEqual(sent, ['402-0'], 'later chunks must not expose the withdrawn player');
+});
+
+test('a concurrent duplicate resumes a failed reply instead of reporting success', async (t) => {
+  const { db, board } = harness();
+  t.after(() => db.close());
+  seed(db, [['1001', 'Alice']], [{ user: '1001', kind: 'buy-in', amountMinor: 1000 }]);
+  board.setOptIn('1001', true, '1001');
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const attempts: string[] = [];
+  let first = true;
+  const post = async (_content: string, nonce: string) => {
+    attempts.push(nonce);
+    if (first) {
+      first = false;
+      started.resolve();
+      await release.promise;
+      throw new Error('provider unavailable');
+    }
+    return true;
+  };
+  const original = board.reply('500', post);
+  await started.promise;
+  const duplicate = board.reply('500', post);
+  release.resolve();
+  await assert.rejects(original, /provider unavailable/);
+  await duplicate;
+  assert.deepEqual(attempts, ['500-0', '500-0']);
 });
 
 test('hostile profile names are neutralized and never break the line format', (t) => {

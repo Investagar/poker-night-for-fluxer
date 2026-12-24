@@ -188,15 +188,14 @@ export class Auth {
     if (this.checked.size > MAX_MEMBERSHIP_CHECKS) this.checked.delete(this.checked.keys().next().value!);
   }
 
-  private async checkMembership(userId: string): Promise<Member> {
+  private async checkMembership(userId: string, current: () => boolean): Promise<Member> {
     let member: Member;
     try {
       member = await this.fluxer.member(userId);
     } catch (error) {
+      if (!current()) throw new Problem(403, 'not-member', 'Membership was revoked.');
       if (error instanceof Problem && error.code === 'not-member') {
-        this.checked.delete(userId);
-        this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
-        this.onRevoked(userId);
+        this.revokeMember(userId);
       } else if (error instanceof Problem && error.code === 'fluxer-unavailable') {
         this.cacheMembership(userId, {
           verified: this.checked.get(userId)?.verified,
@@ -205,6 +204,7 @@ export class Auth {
       }
       throw error;
     }
+    if (!current()) throw new Problem(403, 'not-member', 'Membership was revoked.');
     this.cacheMembership(userId, { verified: { member, at: this.now() } });
     return member;
   }
@@ -212,7 +212,10 @@ export class Auth {
   private refreshMembership(userId: string): Promise<Member> {
     const pending = this.pending.get(userId);
     if (pending) return pending;
-    const check = this.checkMembership(userId).finally(() => this.pending.delete(userId));
+    const current = (): boolean => this.pending.get(userId) === check;
+    const check = this.checkMembership(userId, current).finally(() => {
+      if (current()) this.pending.delete(userId);
+    });
     this.pending.set(userId, check);
     return check;
   }
@@ -265,6 +268,14 @@ export class Auth {
     if (current.user.name !== member.name || current.user.avatar !== member.avatar)
       saveUser(this.db, member, this.now());
     return member;
+  }
+
+  /** Drops cached verification, deletes every session, and notifies live sockets after a confirmed removal. */
+  revokeMember(userId: string): void {
+    this.pending.delete(userId);
+    this.checked.delete(userId);
+    this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+    this.onRevoked(userId);
   }
 
   onRevoked: (userId: string) => void = () => {};
