@@ -1,10 +1,47 @@
 import type { Card } from './cards.ts';
 
-export const CATEGORIES = ['High card', 'Pair', 'Two pair', 'Three of a kind', 'Straight', 'Flush', 'Full house',
-  'Four of a kind', 'Straight flush'] as const;
+export const CATEGORIES = [
+  'High card',
+  'Pair',
+  'Two pair',
+  'Three of a kind',
+  'Straight',
+  'Flush',
+  'Full house',
+  'Four of a kind',
+  'Straight flush',
+] as const;
 
-const RANK_NAMES = ['Twos', 'Threes', 'Fours', 'Fives', 'Sixes', 'Sevens', 'Eights', 'Nines', 'Tens', 'Jacks', 'Queens', 'Kings', 'Aces'];
-const HIGH_NAMES = ['Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Jack', 'Queen', 'King', 'Ace'];
+const RANK_NAMES = [
+  'Twos',
+  'Threes',
+  'Fours',
+  'Fives',
+  'Sixes',
+  'Sevens',
+  'Eights',
+  'Nines',
+  'Tens',
+  'Jacks',
+  'Queens',
+  'Kings',
+  'Aces',
+];
+const HIGH_NAMES = [
+  'Two',
+  'Three',
+  'Four',
+  'Five',
+  'Six',
+  'Seven',
+  'Eight',
+  'Nine',
+  'Ten',
+  'Jack',
+  'Queen',
+  'King',
+  'Ace',
+];
 
 function pack(category: number, ranks: number[]): number {
   let score = category;
@@ -67,7 +104,8 @@ export function evaluate(cards: readonly Card[]): number {
     else if (counts[rank] === 2) pairs.push(rank);
   }
   if (quads.length) return pack(7, [quads[0], ...topRanks(mask, 1, [quads[0]])]);
-  if (trips.length && (trips.length > 1 || pairs.length)) return pack(6, [trips[0], Math.max(trips[1] ?? -1, pairs[0] ?? -1)]);
+  if (trips.length && (trips.length > 1 || pairs.length))
+    return pack(6, [trips[0], Math.max(trips[1] ?? -1, pairs[0] ?? -1)]);
   const high = straightHigh(mask);
   if (high >= 0) return pack(4, [high]);
   if (trips.length) return pack(3, [trips[0], ...topRanks(mask, 2, [trips[0]])]);
@@ -84,14 +122,22 @@ export function describe(score: number): string {
   const ranks = Array.from({ length: 5 }, (_, i) => Math.floor(score / 16 ** (4 - i)) % 16);
   const name = CATEGORIES[category(score)];
   switch (category(score)) {
-    case 8: return ranks[0] === 12 ? 'Royal flush' : `${name}, ${HIGH_NAMES[ranks[0]]} high`;
-    case 7: return `Four ${RANK_NAMES[ranks[0]]}`;
-    case 6: return `${name}, ${RANK_NAMES[ranks[0]]} full of ${RANK_NAMES[ranks[1]]}`;
+    case 8:
+      return ranks[0] === 12 ? 'Royal flush' : `${name}, ${HIGH_NAMES[ranks[0]]} high`;
+    case 7:
+      return `Four ${RANK_NAMES[ranks[0]]}`;
+    case 6:
+      return `${name}, ${RANK_NAMES[ranks[0]]} full of ${RANK_NAMES[ranks[1]]}`;
     case 5:
-    case 4: return `${name}, ${HIGH_NAMES[ranks[0]]} high`;
-    case 3: return `Three ${RANK_NAMES[ranks[0]]}`;
-    case 2: return `${name}, ${RANK_NAMES[ranks[0]]} and ${RANK_NAMES[ranks[1]]}`;
-    case 1: return `Pair of ${RANK_NAMES[ranks[0]]}`;
-    default: return `${HIGH_NAMES[ranks[0]]} high`;
+    case 4:
+      return `${name}, ${HIGH_NAMES[ranks[0]]} high`;
+    case 3:
+      return `Three ${RANK_NAMES[ranks[0]]}`;
+    case 2:
+      return `${name}, ${RANK_NAMES[ranks[0]]} and ${RANK_NAMES[ranks[1]]}`;
+    case 1:
+      return `Pair of ${RANK_NAMES[ranks[0]]}`;
+    default:
+      return `${HIGH_NAMES[ranks[0]]} high`;
   }
 }

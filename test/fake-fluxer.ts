@@ -109,31 +109,51 @@ export class FakeFluxer {
 
     if (path === '/.well-known/fluxer') {
       return this.json(response, 200, {
-        endpoints: { api: this.apiOrigin + '/api', webapp: this.origin, ...(this.gateway ? { gateway: this.gateway } : {}), media: this.origin + '/media' },
+        endpoints: {
+          api: this.apiOrigin + '/api',
+          webapp: this.origin,
+          ...(this.gateway ? { gateway: this.gateway } : {}),
+          media: this.origin + '/media',
+        },
         ...(this.branding === undefined ? {} : { app_public: { branding: this.branding } }),
       });
     }
     if (path === '/media/branding/test-logo.svg') {
-      response.writeHead(200, { 'content-type': 'image/svg+xml' })
-        .end('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="teal"/></svg>');
+      response
+        .writeHead(200, { 'content-type': 'image/svg+xml' })
+        .end(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="teal"/></svg>',
+        );
       return;
     }
     if (/^\/media\/avatars\/\d+\/hash\d+\.webp$/.test(path)) {
-      response.writeHead(200, { 'content-type': 'image/svg+xml' })
-        .end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64"><path fill="#7770c4" d="M0 0h64v64H0z"/><circle cx="32" cy="24" r="14" fill="#ffd0a3"/><path d="M5 64a27 27 0 0 1 54 0" fill="#ef8e84"/></svg>');
+      response
+        .writeHead(200, { 'content-type': 'image/svg+xml' })
+        .end(
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64"><path fill="#7770c4" d="M0 0h64v64H0z"/><circle cx="32" cy="24" r="14" fill="#ffd0a3"/><path d="M5 64a27 27 0 0 1 54 0" fill="#ef8e84"/></svg>',
+        );
       return;
     }
     if (path.startsWith('/login/')) {
       // Browser tests pick the signed-in Fluxer account by visiting this page first.
       const id = decodeURIComponent(path.slice('/login/'.length));
-      response.writeHead(200, { 'set-cookie': `fake_user=${id}; Path=/; HttpOnly`, 'content-type': 'text/plain' }).end('signed in as ' + id);
+      response
+        .writeHead(200, { 'set-cookie': `fake_user=${id}; Path=/; HttpOnly`, 'content-type': 'text/plain' })
+        .end('signed in as ' + id);
       return;
     }
     if (path === '/oauth2/authorize') {
       const userId = /(?:^|;\s*)fake_user=([^;]+)/.exec(request.headers.cookie ?? '')?.[1];
       const q = url.searchParams;
-      if (q.get('client_id') !== CLIENT_ID || q.get('response_type') !== 'code' || q.get('scope') !== 'identify'
-        || q.get('code_challenge_method') !== 'S256' || !q.get('code_challenge') || !q.get('state') || !q.get('redirect_uri')) {
+      if (
+        q.get('client_id') !== CLIENT_ID ||
+        q.get('response_type') !== 'code' ||
+        q.get('scope') !== 'identify' ||
+        q.get('code_challenge_method') !== 'S256' ||
+        !q.get('code_challenge') ||
+        !q.get('state') ||
+        !q.get('redirect_uri')
+      ) {
         return this.json(response, 400, { error: 'invalid_request' });
       }
       if (!userId || !this.users.has(userId)) return this.json(response, 401, { error: 'login_required' });
@@ -158,40 +178,62 @@ export class FakeFluxer {
         return this.json(response, 400, { error: 'invalid_client' });
       }
       const grant = this.codes.get(form.get('code') ?? '');
-      if (!grant || grant.used || form.get('grant_type') !== 'authorization_code') return this.json(response, 400, { error: 'invalid_grant' });
+      if (!grant || grant.used || form.get('grant_type') !== 'authorization_code')
+        return this.json(response, 400, { error: 'invalid_grant' });
       grant.used = true;
       const verifier = form.get('code_verifier') ?? '';
-      if (grant.redirectUri !== form.get('redirect_uri') || createHash('sha256').update(verifier).digest('base64url') !== grant.challenge) {
+      if (
+        grant.redirectUri !== form.get('redirect_uri') ||
+        createHash('sha256').update(verifier).digest('base64url') !== grant.challenge
+      ) {
         return this.json(response, 400, { error: 'invalid_grant' });
       }
       const token = randomBytes(16).toString('hex');
       this.tokens.set(token, grant.userId);
-      return this.json(response, 200, { access_token: token, token_type: 'Bearer', expires_in: 604800, refresh_token: 'r' + token, scope: 'identify' });
+      return this.json(response, 200, {
+        access_token: token,
+        token_type: 'Bearer',
+        expires_in: 604800,
+        refresh_token: 'r' + token,
+        scope: 'identify',
+      });
     }
     if (path === '/api/v1/oauth2/userinfo') {
       const user = this.users.get(this.tokens.get(auth.replace(/^Bearer /, '')) ?? '');
       if (!user) return this.json(response, 401, { code: 'UNAUTHORIZED' });
       return this.json(response, 200, {
-        sub: user.id, id: user.id, username: user.username, discriminator: '0001', global_name: user.global_name ?? null,
-        avatar: user.avatar ?? null, bot: user.bot ?? false, system: user.system ?? false, flags: 0,
+        sub: user.id,
+        id: user.id,
+        username: user.username,
+        discriminator: '0001',
+        global_name: user.global_name ?? null,
+        avatar: user.avatar ?? null,
+        bot: user.bot ?? false,
+        system: user.system ?? false,
+        flags: 0,
       });
     }
     if (!path.startsWith('/api/v1/')) return this.json(response, 404, { code: 'NOT_FOUND' });
     if (auth !== 'Bot ' + BOT_TOKEN) return this.json(response, 401, { code: 'UNAUTHORIZED' });
-    if (path === '/api/v1/users/@me') return this.json(response, 200, { id: '900', username: 'pokerbot', bot: this.botAccount });
+    if (path === '/api/v1/users/@me')
+      return this.json(response, 200, { id: '900', username: 'pokerbot', bot: this.botAccount });
     if (path === `/api/v1/guilds/${GUILD_ID}/members/@me`) {
       this.botMemberLookups += 1;
       if (this.outage) return this.json(response, 503, { code: 'SERVICE_UNAVAILABLE' });
       if (!this.botMember) return this.json(response, 404, { code: 'UNKNOWN_MEMBER' });
       return this.json(response, 200, {
         user: { id: '900', username: 'pokerbot', bot: this.botAccount },
-        nick: null, avatar: null, roles: [], joined_at: '2026-08-14T09:12:44.000Z',
+        nick: null,
+        avatar: null,
+        roles: [],
+        joined_at: '2026-08-14T09:12:44.000Z',
       });
     }
     if (path === '/api/v1/users/@me/channels' && request.method === 'POST') {
       const body = JSON.parse(await this.body(request));
       const userId = body?.recipient_id;
-      if (typeof userId !== 'string' || !this.users.has(userId)) return this.json(response, 404, { code: 'UNKNOWN_USER' });
+      if (typeof userId !== 'string' || !this.users.has(userId))
+        return this.json(response, 404, { code: 'UNKNOWN_USER' });
       if (this.blockedDirectMessages.has(userId)) return this.json(response, 403, { code: 'ACCESS_DENIED' });
       const id = this.directMessages.get(userId) ?? String(6000 + this.directMessages.size);
       this.directMessages.set(userId, id);
@@ -214,7 +256,13 @@ export class FakeFluxer {
       if (member[1] !== GUILD_ID || !this.botMember) return this.json(response, 404, { code: 'UNKNOWN_GUILD' });
       if (!user || user.member === false) return this.json(response, 404, { code: 'UNKNOWN_MEMBER' });
       return this.json(response, 200, {
-        user: { id: user.id, username: user.username, global_name: user.global_name ?? null, avatar: user.avatar ?? null, bot: user.bot ?? false },
+        user: {
+          id: user.id,
+          username: user.username,
+          global_name: user.global_name ?? null,
+          avatar: user.avatar ?? null,
+          bot: user.bot ?? false,
+        },
         nick: user.nick ?? null,
         avatar: user.memberAvatar ?? null,
       });
@@ -227,15 +275,27 @@ export class FakeFluxer {
         return this.json(response, 503, { code: 'SERVICE_UNAVAILABLE' });
       }
       const body: unknown = JSON.parse(await this.body(request));
-      if (!body || typeof body !== 'object' || !('content' in body) || typeof body.content !== 'string'
-        || !('nonce' in body) || typeof body.nonce !== 'string'
-        || !('flags' in body) || body.flags !== 4
-        || !('allowed_mentions' in body) || JSON.stringify(body.allowed_mentions) !== '{"parse":[]}') {
+      if (
+        !body ||
+        typeof body !== 'object' ||
+        !('content' in body) ||
+        typeof body.content !== 'string' ||
+        !('nonce' in body) ||
+        typeof body.nonce !== 'string' ||
+        !('flags' in body) ||
+        body.flags !== 4 ||
+        !('allowed_mentions' in body) ||
+        JSON.stringify(body.allowed_mentions) !== '{"parse":[]}'
+      ) {
         return this.json(response, 400, { code: 'INVALID_FORM_BODY' });
       }
       const { content, nonce } = body;
       const message: FakeMessage = {
-        channelId: channel[1], content, nonce, flags: 4, allowedMentions: { parse: [] },
+        channelId: channel[1],
+        content,
+        nonce,
+        flags: 4,
+        allowedMentions: { parse: [] },
       };
       try {
         this.onPost(message);

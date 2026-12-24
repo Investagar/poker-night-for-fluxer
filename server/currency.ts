@@ -6,7 +6,8 @@ export const MAX_CHIP_VALUE = 10_000; // Major currency units per chip.
 export function currencyDigits(currency: string): number {
   let digits = precision.get(currency);
   if (digits === undefined) {
-    digits = new Intl.NumberFormat(undefined, { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2;
+    digits =
+      new Intl.NumberFormat(undefined, { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2;
     precision.set(currency, digits);
   }
   return digits;

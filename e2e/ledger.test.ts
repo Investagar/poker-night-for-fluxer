@@ -3,9 +3,22 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { Page } from 'playwright-core';
 import { CHANNEL_ID } from '../test/fake-fluxer.ts';
-import { activate, artifacts, buyInAndWaitForSeat, chooseTableUnits, confirmCheckbox, focusWithKeyboard, keyboardField, launch, openingHand, player, Stack } from './support.ts';
+import {
+  activate,
+  artifacts,
+  buyInAndWaitForSeat,
+  chooseTableUnits,
+  confirmCheckbox,
+  focusWithKeyboard,
+  keyboardField,
+  launch,
+  openingHand,
+  player,
+  Stack,
+} from './support.ts';
 
-const button = (page: Page, name: string | RegExp) => page.getByRole('button', { name, exact: typeof name === 'string' });
+const button = (page: Page, name: string | RegExp) =>
+  page.getByRole('button', { name, exact: typeof name === 'string' });
 const link = (page: Page, name: string) => page.getByRole('link', { name, exact: true });
 const mobile = { width: 390, height: 844 };
 
@@ -89,9 +102,16 @@ test('host grants per-seat values and repairs a cash typo through audited correc
   // The correction panel lives in the dialog that is already open and stays expanded.
   const corrections = host.getByRole('region', { name: 'Correct the settlement ledger' });
   await corrections.getByRole('heading', { name: 'Correct the settlement ledger' }).waitFor();
-  assert.equal(await corrections.evaluate((node) => node.tagName), 'SECTION', 'corrections stay open instead of being a collapsed disclosure');
-  await host.getByRole('listitem').filter({ hasText: 'Cash-out · 1400' })
-    .getByRole('button', { name: 'Correct this record' }).click();
+  assert.equal(
+    await corrections.evaluate((node) => node.tagName),
+    'SECTION',
+    'corrections stay open instead of being a collapsed disclosure',
+  );
+  await host
+    .getByRole('listitem')
+    .filter({ hasText: 'Cash-out · 1400' })
+    .getByRole('button', { name: 'Correct this record' })
+    .click();
   await keyboardField(host, 'Recorded cash (minor units)', '0');
   await keyboardField(host, 'Reason (required, shown in the ledger)', 'Typo: no cash was exchanged');
   await confirmCheckbox(host, 'I confirm this correction.');
@@ -192,14 +212,17 @@ test('keyboard-only mobile settlement, private history, and authorized Fluxer po
   await activate(host, button(host, 'Close table'));
   await host.getByRole('heading', { name: 'Table closed' }).waitFor();
 
-  const row = (page: Page) => page.getByRole('table', { name: 'Recorded cash totals' }).getByRole('row', { name: /Player 2/ });
+  const row = (page: Page) =>
+    page.getByRole('table', { name: 'Recorded cash totals' }).getByRole('row', { name: /Player 2/ });
   for (const page of [host, guest]) {
     await activate(page, link(page, 'Ledger and hand history'));
     if (page === host) {
       const drawer = host.getByRole('complementary', { name: 'Table history' });
       await drawer.getByRole('button', { name: 'Back to table' }).waitFor();
     } else {
-      await page.waitForFunction(() => document.activeElement === document.querySelector('main') && window.scrollY === 0);
+      await page.waitForFunction(
+        () => document.activeElement === document.querySelector('main') && window.scrollY === 0,
+      );
     }
     await row(page).getByRole('cell', { name: 'USD 13.00', exact: true }).waitFor();
     await row(page).getByRole('cell', { name: '-USD 11.00', exact: true }).waitFor();
@@ -249,7 +272,9 @@ test('the master repairs an unplayed stack and voids a wrong-seat grant', { time
   await keyboardField(host, 'Reason (required, shown in the ledger)', 'Typo: granted 750 not 1000');
   await confirmCheckbox(host, 'I confirm this correction.');
   await activate(host, button(host, 'Record correction'));
-  await host.getByText(/Player 2 · 750 chips · Corrected entry \(originally #\d+\): Typo: granted 750 not 1000/).waitFor();
+  await host
+    .getByText(/Player 2 · 750 chips · Corrected entry \(originally #\d+\): Typo: granted 750 not 1000/)
+    .waitFor();
   await guest.getByText(/Ready to play · 750 chips/).waitFor();
 
   // The host's own grant is voidable while its chips are still unplayed on that seat.

@@ -2,8 +2,25 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { type Card, parseCard } from '../server/game/cards.ts';
 import {
-  act, type Action, buyIn, changeSettings, comeBack, dealHand, DEFAULT_SETTINGS, layerPots, NEW_GAME, options, pause,
-  REVEAL_MS, resume, RuleError, type Settings, startGame, stopGame, type TableState, timeout,
+  act,
+  type Action,
+  buyIn,
+  changeSettings,
+  comeBack,
+  dealHand,
+  DEFAULT_SETTINGS,
+  layerPots,
+  NEW_GAME,
+  options,
+  pause,
+  REVEAL_MS,
+  resume,
+  RuleError,
+  type Settings,
+  startGame,
+  stopGame,
+  type TableState,
+  timeout,
 } from '../server/game/engine.ts';
 import { shuffledDeck } from '../server/game/shuffle.ts';
 
@@ -20,14 +37,23 @@ const ctx = (deck?: Card[]) => ({
 function table(stacks: Record<number, number>, settings: Partial<Settings> = {}): TableState {
   return {
     settings: { ...DEFAULT_SETTINGS, ...settings },
-    seats: Object.entries(stacks).map(([seat, stack]) => ({ seat: Number(seat), userId: `u${seat}`, stack, away: false, missed: 0 })),
+    seats: Object.entries(stacks).map(([seat, stack]) => ({
+      seat: Number(seat),
+      userId: `u${seat}`,
+      stack,
+      away: false,
+      missed: 0,
+    })),
     game: structuredClone(NEW_GAME),
   };
 }
 
 /** A deck dealing the given hole cards (by seat) and board, in dealing order from left of the button. */
 function deck(state: TableState, dealer: number, holes: Record<number, string>, board = ''): Card[] {
-  const seats = state.seats.filter((s) => s.stack > 0 && !s.away).map((s) => s.seat).sort((a, b) => a - b);
+  const seats = state.seats
+    .filter((s) => s.stack > 0 && !s.away)
+    .map((s) => s.seat)
+    .sort((a, b) => a - b);
   const start = seats.findIndex((s) => s > dealer);
   const order = start < 0 ? seats : [...seats.slice(start), ...seats.slice(0, start)];
   const used = new Set<Card>();
@@ -46,8 +72,9 @@ function deck(state: TableState, dealer: number, holes: Record<number, string>, 
 }
 
 const stacks = (state: TableState) => Object.fromEntries(state.seats.map((s) => [s.seat, s.stack]));
-const total = (state: TableState) => state.seats.reduce((sum, s) => sum + s.stack, 0)
-  + (state.game.hand?.players.reduce((sum, p) => sum + p.total, 0) ?? 0);
+const total = (state: TableState) =>
+  state.seats.reduce((sum, s) => sum + s.stack, 0) +
+  (state.game.hand?.players.reduce((sum, p) => sum + p.total, 0) ?? 0);
 
 function play(state: TableState, seat: number, action: Action, amount?: number) {
   const hand = state.game.hand!;
@@ -63,7 +90,12 @@ test('heads-up: the button posts the small blind, acts first before the flop and
   assert.equal(hand.bigBlind, 2);
   assert.deepEqual(stacks(state), { 1: 995, 2: 990 });
   assert.equal(hand.toAct, 1);
-  assert.deepEqual(options(state, 1), { fold: true, check: false, call: 5, raise: { kind: 'raise', min: 20, max: 1000 } });
+  assert.deepEqual(options(state, 1), {
+    fold: true,
+    check: false,
+    call: 5,
+    raise: { kind: 'raise', min: 20, max: 1000 },
+  });
   play(state, 1, 'call');
   assert.equal(hand.toAct, 2, 'big blind keeps the option');
   assert.equal(options(state, 2)!.check, true);
@@ -85,7 +117,11 @@ test('three-handed positions, rotation, and the drawn first button', () => {
   assert.equal(state.game.nextHandAt, now + REVEAL_MS);
   dealHand(state, ctx());
   hand = state.game.hand!;
-  assert.deepEqual([hand.dealer, hand.smallBlind, hand.bigBlind], [7, 1, 3], 'button moves one eligible seat clockwise');
+  assert.deepEqual(
+    [hand.dealer, hand.smallBlind, hand.bigBlind],
+    [7, 1, 3],
+    'button moves one eligible seat clockwise',
+  );
 });
 
 test('the button and blinds skip seats without chips and away players', () => {
@@ -93,11 +129,18 @@ test('the button and blinds skip seats without chips and away players', () => {
   state.seats.find((s) => s.seat === 4)!.away = true;
   startGame(state, ctx());
   const hand = state.game.hand!;
-  assert.deepEqual(hand.players.map((p) => p.seat), [3, 1]);
+  assert.deepEqual(
+    hand.players.map((p) => p.seat),
+    [3, 1],
+  );
   assert.deepEqual([hand.dealer, hand.smallBlind, hand.bigBlind], [1, 1, 3]);
   assert.throws(() => startGame(table({ 1: 1000, 2: 0 }), ctx()), /At least two/);
   firstDealer = 9;
-  assert.throws(() => startGame(table({ 1: 1000, 2: 0, 3: 50 }), ctx()), /dealer/, 'the draw must choose an eligible seat');
+  assert.throws(
+    () => startGame(table({ 1: 1000, 2: 0, 3: 50 }), ctx()),
+    /dealer/,
+    'the draw must choose an eligible seat',
+  );
   firstDealer = null;
 });
 
@@ -149,7 +192,11 @@ test('short all-ins that add up to a full raise do reopen betting', () => {
   play(state, 2, 'bet', 100);
   play(state, 3, 'allin');
   play(state, 4, 'allin');
-  assert.deepEqual([state.game.hand!.currentBet, state.game.hand!.minRaise], [230, 100], 'neither all-in (+60, +70) is a full raise');
+  assert.deepEqual(
+    [state.game.hand!.currentBet, state.game.hand!.minRaise],
+    [230, 100],
+    'neither all-in (+60, +70) is a full raise',
+  );
   play(state, 1, 'call');
   assert.ok(options(state, 2)!.raise, 'together they raised seat 2 by 130, at least one full raise');
 });
@@ -173,13 +220,26 @@ test('unequal all-ins build side pots; each layer goes to its best eligible hand
   play(state, 2, 'allin');
   play(state, 3, 'call');
   const last = state.game.last!;
-  assert.deepEqual(last.pots.map((p) => [p.amount, p.eligible, p.winners]), [
-    [300, [1, 2, 3], [{ seat: 1, amount: 300 }]],
-    [400, [2, 3], [{ seat: 2, amount: 400 }]],
-  ]);
+  assert.deepEqual(
+    last.pots.map((p) => [p.amount, p.eligible, p.winners]),
+    [
+      [300, [1, 2, 3], [{ seat: 1, amount: 300 }]],
+      [400, [2, 3], [{ seat: 2, amount: 400 }]],
+    ],
+  );
   assert.deepEqual(stacks(state), { 1: 300, 2: 400, 3: 200 });
-  assert.deepEqual(last.net.map((n) => n.amount).reduce((a, b) => a + b), 0);
-  assert.deepEqual(last.shown.map((s) => [s.seat, s.label]), [[2, 'Pair of Kings'], [3, 'Pair of Queens'], [1, 'Pair of Aces']]);
+  assert.deepEqual(
+    last.net.map((n) => n.amount).reduce((a, b) => a + b),
+    0,
+  );
+  assert.deepEqual(
+    last.shown.map((s) => [s.seat, s.label]),
+    [
+      [2, 'Pair of Kings'],
+      [3, 'Pair of Queens'],
+      [1, 'Pair of Aces'],
+    ],
+  );
 });
 
 test('folded chips stay in the pot; odd chips go first to winners left of the button', () => {
@@ -196,17 +256,26 @@ test('folded chips stay in the pot; odd chips go first to winners left of the bu
   }
   const pot = state.game.last!.pots[0];
   assert.equal(pot.amount, 25);
-  assert.deepEqual(pot.winners, [{ seat: 3, amount: 13 }, { seat: 1, amount: 12 }]);
+  assert.deepEqual(pot.winners, [
+    { seat: 3, amount: 13 },
+    { seat: 1, amount: 12 },
+  ]);
   assert.deepEqual(stacks(state), { 1: 1002, 2: 995, 3: 1003 });
 });
 
 test('layerPots merges equal layers and keeps folded contributions', () => {
-  assert.deepEqual(layerPots([
-    { seat: 1, total: 50, folded: true },
-    { seat: 2, total: 100, folded: false },
-    { seat: 3, total: 100, folded: false },
-    { seat: 4, total: 30, folded: false },
-  ]), [{ amount: 120, eligible: [2, 3, 4] }, { amount: 160, eligible: [2, 3] }]);
+  assert.deepEqual(
+    layerPots([
+      { seat: 1, total: 50, folded: true },
+      { seat: 2, total: 100, folded: false },
+      { seat: 3, total: 100, folded: false },
+      { seat: 4, total: 30, folded: false },
+    ]),
+    [
+      { amount: 120, eligible: [2, 3, 4] },
+      { amount: 160, eligible: [2, 3] },
+    ],
+  );
 });
 
 test('uncalled bets return to the bettor when everyone folds', () => {
@@ -263,7 +332,11 @@ test('a heads-up table wakes a timed-out player instead of stalling between hand
   now += 30_000;
   assert.equal(timeout(state, hand.id, hand.turn, ctx()), true);
   assert.equal(state.game.hand, null);
-  assert.equal(state.seats.every((s) => !s.away), true, 'a funded away seat wakes so automatic dealing continues');
+  assert.equal(
+    state.seats.every((s) => !s.away),
+    true,
+    'a funded away seat wakes so automatic dealing continues',
+  );
   assert.equal(state.game.nextHandAt, now + REVEAL_MS, 'the next hand is scheduled after the reveal window');
 });
 
@@ -272,13 +345,25 @@ test('stale, out-of-turn, and paused actions are rejected; pause freezes the clo
   startGame(state, ctx());
   const hand = state.game.hand!;
   const turn = hand.turn;
-  assert.throws(() => act(state, 2, hand.id, turn, 'call', undefined, ctx()), (e: RuleError) => e.code === 'not-your-turn');
+  assert.throws(
+    () => act(state, 2, hand.id, turn, 'call', undefined, ctx()),
+    (e: RuleError) => e.code === 'not-your-turn',
+  );
   play(state, 1, 'call');
-  assert.throws(() => act(state, 2, hand.id, turn, 'check', undefined, ctx()), (e: RuleError) => e.code === 'stale');
-  assert.throws(() => act(state, 2, hand.id + 1, hand.turn, 'check', undefined, ctx()), (e: RuleError) => e.code === 'stale');
+  assert.throws(
+    () => act(state, 2, hand.id, turn, 'check', undefined, ctx()),
+    (e: RuleError) => e.code === 'stale',
+  );
+  assert.throws(
+    () => act(state, 2, hand.id + 1, hand.turn, 'check', undefined, ctx()),
+    (e: RuleError) => e.code === 'stale',
+  );
   assert.equal(pause(state, now), true);
   assert.equal(hand.deadline, null);
-  assert.throws(() => play(state, 2, 'check'), (e: RuleError) => e.code === 'paused');
+  assert.throws(
+    () => play(state, 2, 'check'),
+    (e: RuleError) => e.code === 'paused',
+  );
   now += 3_600_000;
   assert.equal(timeout(state, hand.id, hand.turn, ctx()), false, 'downtime is never a missed turn');
   resume(state, ctx());
@@ -300,7 +385,10 @@ test('settings wait until between hands; an empty seat can fund the next hand', 
   assert.equal(state.game.hand!.deadline, currentDeadline, 'the active turn deadline does not move');
   assert.equal(buyIn(state, 2, ctx()), 2000);
   assert.ok(state.game.hand?.players.every((player) => player.seat !== 2));
-  assert.throws(() => buyIn(state, 1, ctx()), (error: RuleError) => error.code === 'in-hand');
+  assert.throws(
+    () => buyIn(state, 1, ctx()),
+    (error: RuleError) => error.code === 'in-hand',
+  );
   stopGame(state);
   play(state, state.game.hand!.toAct!, 'fold');
   assert.equal(state.seats.find((s) => s.seat === 2)?.stack, 2000);
@@ -324,7 +412,10 @@ test('6,000 random hands with rebuys conserve chips, never stall, and only accep
   let sidePots = 0;
   for (let round = 0; round < 60; round += 1) {
     const seats = 2 + int(9);
-    const state = table(Object.fromEntries(Array.from({ length: seats }, (_, i) => [i + 1, 1 + int(3000)])), { smallBlind: 5, bigBlind: 10 });
+    const state = table(Object.fromEntries(Array.from({ length: seats }, (_, i) => [i + 1, 1 + int(3000)])), {
+      smallBlind: 5,
+      bigBlind: 10,
+    });
     let chips = total(state);
     const dealCtx = { now, deck: () => shuffledDeck(int), dealer: (seats: number[]) => seats[int(seats.length)] };
     startGame(state, dealCtx);
@@ -354,8 +445,14 @@ test('6,000 random hands with rebuys conserve chips, never stall, and only accep
       const last = state.game.last!;
       hands += 1;
       if (last.pots.length > 1) sidePots += 1;
-      assert.equal(last.net.reduce((sum, n) => sum + n.amount, 0), 0);
-      assert.equal(last.pots.reduce((sum, p) => sum + p.amount, 0), last.pots.reduce((sum, p) => sum + p.winners.reduce((a, w) => a + w.amount, 0), 0));
+      assert.equal(
+        last.net.reduce((sum, n) => sum + n.amount, 0),
+        0,
+      );
+      assert.equal(
+        last.pots.reduce((sum, p) => sum + p.amount, 0),
+        last.pots.reduce((sum, p) => sum + p.winners.reduce((a, w) => a + w.amount, 0), 0),
+      );
       for (const s of state.seats) {
         if (s.away) comeBack(state, s.seat, dealCtx);
         if (s.stack === 0) chips += buyIn(state, s.seat, dealCtx);

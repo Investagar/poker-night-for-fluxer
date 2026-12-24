@@ -174,7 +174,9 @@ const migrations: (string | ((db: DatabaseSync) => void))[] = [
     const tables = db.prepare(`SELECT id, json_extract(settings, '$.currency') AS currency,
       json_extract(settings, '$.chipValueMinor') AS price,
       json_extract(settings, '$.displayUnit') AS unit FROM tables WHERE settings IS NOT NULL`);
-    const save = db.prepare(`UPDATE tables SET settings = json_set(settings, '$.chipValueMinor', ?, '$.displayUnit', ?) WHERE id = ?`);
+    const save = db.prepare(
+      `UPDATE tables SET settings = json_set(settings, '$.chipValueMinor', ?, '$.displayUnit', ?) WHERE id = ?`,
+    );
     for (const row of tables.all()) {
       const scale = 10 ** currencyDigits(String(row.currency));
       const price = typeof row.price === 'number' ? Math.max(1, Math.round((row.price * scale) / 100)) : scale;
@@ -185,6 +187,23 @@ const migrations: (string | ((db: DatabaseSync) => void))[] = [
   ALTER TABLE tables ADD COLUMN display_configured INTEGER NOT NULL DEFAULT 1
     CHECK (display_configured IN (0, 1));
   `,
+  `
+  CREATE TABLE bot_leaderboard_commands (
+    message_id TEXT PRIMARY KEY,
+    response_hash TEXT,
+    next_chunk INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  `,
+  `
+  ALTER TABLE poker_leaderboard_opt_in ADD COLUMN scope TEXT NOT NULL DEFAULT '';
+  `,
+  `
+  CREATE TABLE fluxer_identity (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    origin TEXT NOT NULL,
+    guild_id TEXT NOT NULL
+  ) STRICT;
+  `,
 ];
 
 export const SCHEMA_VERSION = migrations.length;
@@ -192,7 +211,9 @@ export const SCHEMA_VERSION = migrations.length;
 export function openDatabase(path: string): DatabaseSync {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path, { enableForeignKeyConstraints: true, timeout: 5000 });
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  db.exec(
+    'PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;',
+  );
   const current = scalar(db, 'PRAGMA user_version');
   if (current > SCHEMA_VERSION) throw new Error(`Database schema ${current} is newer than this release supports`);
   for (let version = current; version < SCHEMA_VERSION; version += 1) {
@@ -204,6 +225,22 @@ export function openDatabase(path: string): DatabaseSync {
     });
   }
   return db;
+}
+
+/** Legacy databases adopt their existing deployment on first startup. Channel changes do not change user IDs. */
+export function bindIdentity(db: DatabaseSync, origin: string, guildId: string): void {
+  transaction(db, () => {
+    const identity = db.prepare('SELECT origin, guild_id FROM fluxer_identity').get();
+    if (identity?.origin === origin && identity.guild_id === guildId) return;
+    const prefix = `${origin}|${guildId}|`;
+    if (
+      identity ||
+      db.prepare("SELECT 1 FROM poker_leaderboard_opt_in WHERE scope != '' AND instr(scope, ?) != 1").get(prefix)
+    ) {
+      throw new Error('This database belongs to a different Fluxer instance or guild. Use a separate database.');
+    }
+    db.prepare('INSERT INTO fluxer_identity (singleton, origin, guild_id) VALUES (1, ?, ?)').run(origin, guildId);
+  });
 }
 
 /** First column of the first row as a number, e.g. `SELECT count(*) ...`. */

@@ -37,7 +37,12 @@ test('liveness and readiness succeed, and static assets include license notices'
   const favicon = await fetch(`${stack.origin}/favicon.png`);
   assert.equal(favicon.status, 200);
   assert.match(favicon.headers.get('content-type') ?? '', /image\/png/);
-  assert.equal(Buffer.from(await favicon.arrayBuffer()).subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.equal(
+    Buffer.from(await favicon.arrayBuffer())
+      .subarray(0, 8)
+      .toString('hex'),
+    '89504e470d0a1a0a',
+  );
   const manifestMatch = /<script[^>]+src="([^"]+)"/.exec(html);
   assert.ok(manifestMatch, 'index.html references a bundled script');
   const script = await fetch(stack.origin + manifestMatch[1]);
@@ -49,32 +54,41 @@ test('liveness and readiness succeed, and static assets include license notices'
   assert.match(await notices.text(), /react-dom.*\(MIT\)/i);
 });
 
-test('container is healthy with a read-only root and writable /data owned by its non-root user', {
-  skip: process.env.E2E_TARGET !== 'container',
-}, async () => {
-  let health = stack.health();
-  for (let i = 0; health === 'starting' && i < 24; i += 1) {
-    await sleep(1000);
-    health = stack.health();
-  }
-  assert.equal(health, 'healthy');
-  const { uid, uidNow } = JSON.parse(stack.exec(`
+test(
+  'container is healthy with a read-only root and writable /data owned by its non-root user',
+  {
+    skip: process.env.E2E_TARGET !== 'container',
+  },
+  async () => {
+    let health = stack.health();
+    for (let i = 0; health === 'starting' && i < 24; i += 1) {
+      await sleep(1000);
+      health = stack.health();
+    }
+    assert.equal(health, 'healthy');
+    const { uid, uidNow } = JSON.parse(
+      stack.exec(`
     const fs = require('node:fs');
     const probe = fs.mkdtempSync('/data/.smoke-');
     fs.rmdirSync(probe);
     console.log(JSON.stringify({ uid: fs.statSync('/data').uid, uidNow: process.getuid() }));
-  `)) as { uid: number; uidNow: number };
-  assert.notEqual(uidNow, 0, 'container must not run as root');
-  assert.match(stack.exec(`
+  `),
+    ) as { uid: number; uidNow: number };
+    assert.notEqual(uidNow, 0, 'container must not run as root');
+    assert.match(
+      stack.exec(`
     const { readFileSync } = require('node:fs');
     console.log(readFileSync('/app/LICENSE', 'utf8') + readFileSync('/app/third-party-notices.md', 'utf8'));
-  `), /MIT License[\s\S]*abstract-logging/);
-  assert.equal(uid, uidNow, '/data must be owned by the runtime uid');
-  const { imageId, readOnlyRoot } = stack.runtimeInfo();
-  assert.equal(readOnlyRoot, true);
-  assert.match(imageId, /^(?:sha256:)?[a-f0-9]{64}$/);
-  if (process.env.E2E_IMAGE_ID_FILE) writeFileSync(process.env.E2E_IMAGE_ID_FILE, `${imageId}\n`);
-});
+  `),
+      /MIT License[\s\S]*abstract-logging/,
+    );
+    assert.equal(uid, uidNow, '/data must be owned by the runtime uid');
+    const { imageId, readOnlyRoot } = stack.runtimeInfo();
+    assert.equal(readOnlyRoot, true);
+    assert.match(imageId, /^(?:sha256:)?[a-f0-9]{64}$/);
+    if (process.env.E2E_IMAGE_ID_FILE) writeFileSync(process.env.E2E_IMAGE_ID_FILE, `${imageId}\n`);
+  },
+);
 
 test('two isolated fake-auth browser sessions create and join, and a restart restores both seats', async () => {
   const host = await player(browser, stack, '1001');
@@ -125,7 +139,11 @@ test('two isolated fake-auth browser sessions create and join, and a restart res
 });
 
 test('instance discovery brands sign-in while retaining the Poker Night favicon', async (t) => {
-  stack.fake.branding = { product_name: 'Gammy Land', logo_url: '/media/branding/test-logo.svg', theme_color: '#ec4899' };
+  stack.fake.branding = {
+    product_name: 'Gammy Land',
+    logo_url: '/media/branding/test-logo.svg',
+    theme_color: '#ec4899',
+  };
   await stack.restart();
   const page = await browser.newPage();
   t.after(() => page.close());
@@ -134,11 +152,17 @@ test('instance discovery brands sign-in while retaining the Poker Night favicon'
   assert.equal(await page.title(), 'Poker Night for Gammy Land');
   assert.equal(await page.locator('link[rel="icon"]').getAttribute('href'), '/favicon.png');
   const logo = page.locator('.instance-logo');
-  assert.equal(await logo.evaluate(async (element) => {
-    const image = element as HTMLImageElement;
-    await image.decode();
-    return image.naturalWidth;
-  }), 16);
+  assert.equal(
+    await logo.evaluate(async (element) => {
+      const image = element as HTMLImageElement;
+      await image.decode();
+      return image.naturalWidth;
+    }),
+    16,
+  );
   const panel = page.getByRole('region', { name: 'Sign in to play' });
-  assert.equal(await panel.evaluate((section) => getComputedStyle(section).borderInlineStartColor), 'rgb(236, 72, 153)');
+  assert.equal(
+    await panel.evaluate((section) => getComputedStyle(section).borderInlineStartColor),
+    'rgb(236, 72, 153)',
+  );
 });

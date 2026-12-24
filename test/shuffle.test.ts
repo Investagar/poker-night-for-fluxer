@@ -14,9 +14,18 @@ test('Fisher–Yates uses every remaining position as a possible swap', () => {
     bounds.push(bound);
     return 0;
   });
-  assert.deepEqual(bounds, cards.slice(1).map((index) => index + 1).reverse());
+  assert.deepEqual(
+    bounds,
+    cards
+      .slice(1)
+      .map((index) => index + 1)
+      .reverse(),
+  );
   assert.deepEqual(deck, [...cards.slice(1), 0]);
-  assert.deepEqual(shuffledDeck((bound) => bound - 1), cards);
+  assert.deepEqual(
+    shuffledDeck((bound) => bound - 1),
+    cards,
+  );
 });
 
 test('production deals unique cards from one shuffled 52-card deck through river and all-in runout', async (t) => {
@@ -41,7 +50,10 @@ test('production deals unique cards from one shuffled 52-card deck through river
   const openingDeck = () => {
     const { players, deck } = persistedHand();
     const permutation = [...players.map(({ hole }) => hole[0]), ...players.map(({ hole }) => hole[1]), ...deck];
-    assert.deepEqual(permutation.toSorted((a, b) => a - b), cards);
+    assert.deepEqual(
+      permutation.toSorted((a, b) => a - b),
+      cards,
+    );
     for (const player of players) {
       assert.deepEqual(h.play.view(tableId, player.userId, new Set()).you.cards, player.hole.map(cardName));
     }

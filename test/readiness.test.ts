@@ -72,17 +72,23 @@ test('public branding exposes only supported values and falls back for absent or
   await fluxer.discover();
   assert.deepEqual(await readBranding(), DEFAULT_INSTANCE_BRANDING);
   fake.branding = {
-    product_name: '  Gammy Land  ', logo_url: '/media/branding/test-logo.svg',
-    theme_color: '#EC4899', custom_css: 'body { display: none }',
+    product_name: '  Gammy Land  ',
+    logo_url: '/media/branding/test-logo.svg',
+    theme_color: '#EC4899',
+    custom_css: 'body { display: none }',
   };
   await fluxer.discover();
   assert.deepEqual(await readBranding(), {
-    name: 'Gammy Land', logoUrl: fake.origin + '/media/branding/test-logo.svg', themeColor: '#ec4899',
+    name: 'Gammy Land',
+    logoUrl: fake.origin + '/media/branding/test-logo.svg',
+    themeColor: '#ec4899',
   });
 
   fake.branding = {
-    product_name: ' ', theme_color: 'url(https://example.com/)',
-    logo_url: 'javascript:alert(1)', wordmark_url: 'https://example.com/logo.png',
+    product_name: ' ',
+    theme_color: 'url(https://example.com/)',
+    logo_url: 'javascript:alert(1)',
+    wordmark_url: 'https://example.com/logo.png',
     icon_url: 'https://name:secret@example.com/logo.png',
   };
   await fluxer.discover();

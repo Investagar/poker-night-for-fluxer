@@ -7,6 +7,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest, 
 import { Auth, parseCookies, type Session } from './auth.ts';
 import { PokerBot } from './bot.ts';
 import type { Config } from './config.ts';
+import { bindIdentity } from './db.ts';
 import { Problem } from './errors.ts';
 import { Fluxer } from './fluxer.ts';
 import type { Card } from './game/cards.ts';
@@ -46,6 +47,7 @@ interface TableRoute {
 }
 
 const MAX_MESSAGE_BYTES = 4096;
+const MAX_PENDING_SOCKET_MESSAGES = 32;
 const HOST_GRACE_MS = 15_000;
 
 function historyCursor(value: unknown): number {
@@ -61,14 +63,32 @@ function notificationRequest(value: unknown): NotificationRequest {
   if (isRecord(value) && typeof value.id === 'string' && COMMAND_ID.test(value.id)) {
     const { id, type, token } = value;
     if (type === 'settlement' && Object.keys(value).length === 2) return { id, type };
-    if (type === 'invite' && typeof token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(token) && Object.keys(value).length === 3) {
+    if (
+      type === 'invite' &&
+      typeof token === 'string' &&
+      /^[A-Za-z0-9_-]{43}$/.test(token) &&
+      Object.keys(value).length === 3
+    ) {
       return { id, type, token };
     }
   }
-  throw new Problem(400, 'bad-notification', 'Provide a post ID and either a settlement request or the current invite token.');
+  throw new Problem(
+    400,
+    'bad-notification',
+    'Provide a post ID and either a settlement request or the current invite token.',
+  );
 }
 
-export async function buildApp({ config, db, now = Date.now, logger = true, deck, dealer, hostGraceMs = HOST_GRACE_MS }: AppOptions): Promise<PokerApp> {
+export async function buildApp({
+  config,
+  db,
+  now = Date.now,
+  logger = true,
+  deck,
+  dealer,
+  hostGraceMs = HOST_GRACE_MS,
+}: AppOptions): Promise<PokerApp> {
+  bindIdentity(db, config.fluxerOrigin, config.guildId);
   const fluxer = new Fluxer(config);
   const auth = new Auth(config, db, fluxer, now);
   const tables = new Tables(db, now);
@@ -80,6 +100,20 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
   const authLimit = new RateLimiter(30, 30);
   const authGlobalLimit = new RateLimiter(600, 100);
   const mutationLimit = new RateLimiter(120, 20);
+  const limitAuth = (request: FastifyRequest, reply: FastifyReply): boolean => {
+    const retry =
+      authLimit.take(
+        clientAddress(request.socket.remoteAddress, request.headers['x-forwarded-for'], config.trustedProxies),
+        now(),
+      ) || authGlobalLimit.take('all', now());
+    if (!retry) return false;
+    // Sign-in steps are browser navigations: show the page's notice rather than a JSON error.
+    if (request.method === 'GET') {
+      reply.header('retry-after', String(retry)).redirect('/?auth=busy', 302);
+      return true;
+    }
+    throw new Problem(429, 'rate-limited', 'Too many requests. Wait a moment and try again.', retry);
+  };
 
   const app = Fastify({
     logger,
@@ -97,13 +131,16 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
     }
     const allowDuringOutage = duringPlay(session, connection.tableId);
     if (allowDuringOutage() && auth.useCachedPlayMember(session, membershipError)) return true;
-    return auth.recheck(session, allowDuringOutage).then(() => true, (error: unknown) => {
-      if (!(error instanceof Problem)) throw error;
-      if (error.code === 'signed-out') connection.socket.close(4001, 'signed-out');
-      else if (error.code === 'fluxer-unavailable') connection.socket.close(1013, 'fluxer-unavailable');
-      else if (error.code !== 'not-member') throw error;
-      return false;
-    });
+    return auth.recheck(session, allowDuringOutage).then(
+      () => true,
+      (error: unknown) => {
+        if (!(error instanceof Problem)) throw error;
+        if (error.code === 'signed-out') connection.socket.close(4001, 'signed-out');
+        else if (error.code === 'fluxer-unavailable') connection.socket.close(1013, 'fluxer-unavailable');
+        else if (error.code !== 'not-member') throw error;
+        return false;
+      },
+    );
   };
   const checkTableAccess = (connection: Connection): boolean => {
     const status = tables.entryStatus(connection.userId, connection.tableId).status;
@@ -111,12 +148,16 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
     if (status !== 'none') connection.socket.close(4005, 'spectating-ended');
     return false;
   };
-  const hub = new Hub((tableId, userId, connected) => play.view(tableId, userId, connected), now, (connection) => {
-    if (!checkTableAccess(connection)) return Promise.resolve(false);
-    if (auth.freshMember(connection.userId)) return true;
-    const allowed = authorizeView(connection);
-    return allowed === true ? true : allowed.then((ok) => ok && checkTableAccess(connection));
-  });
+  const hub = new Hub(
+    (tableId, userId, connected) => play.view(tableId, userId, connected),
+    now,
+    (connection) => {
+      if (!checkTableAccess(connection)) return Promise.resolve(false);
+      if (auth.freshMember(connection.userId)) return true;
+      const allowed = authorizeView(connection);
+      return allowed === true ? true : allowed.then((ok) => ok && checkTableAccess(connection));
+    },
+  );
   const handoffs = new Map<string, NodeJS.Timeout>();
   const reconcileHost = (tableId: string, connected: Set<string>) => {
     const timer = handoffs.get(tableId);
@@ -149,7 +190,15 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
   };
   auth.onRevoked = (userId) => hub.close((connection) => connection.userId === userId, 4003, 'not-member');
   play.onError = (error) => app.log.error({ err: error }, 'table timer failed');
-  const bot = new PokerBot(config, db, fluxer, tables, now, (message) => app.log.warn(message));
+  const bot = new PokerBot(
+    config,
+    db,
+    fluxer,
+    tables,
+    now,
+    (message) => app.log.warn(message),
+    (userId) => auth.revokeMember(userId),
+  );
 
   const wsOrigin = config.publicOrigin.replace(/^http/, 'ws');
   app.addHook('onRequest', async (request, reply) => {
@@ -161,14 +210,8 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
       'x-content-type-options': 'nosniff',
     });
     const encoding = request.headers['content-encoding'];
-    if (encoding && encoding !== 'identity') throw new Problem(415, 'unsupported-encoding', 'Compressed request bodies are not accepted.');
-    if (request.url.startsWith('/auth/')) {
-      const retry = authLimit.take(clientAddress(request.socket.remoteAddress, request.headers['x-forwarded-for'], config.trustedProxies), now())
-        || authGlobalLimit.take('all', now());
-      // Sign-in steps are browser navigations: show the page's notice rather than a JSON error.
-      if (retry && request.method === 'GET') return reply.header('retry-after', String(retry)).redirect('/?auth=busy', 302);
-      if (retry) throw new Problem(429, 'rate-limited', 'Too many requests. Wait a moment and try again.', retry);
-    }
+    if (encoding && encoding !== 'identity')
+      throw new Problem(415, 'unsupported-encoding', 'Compressed request bodies are not accepted.');
     if (request.method !== 'GET' && request.method !== 'HEAD' && request.headers.origin !== config.publicOrigin) {
       throw new Problem(403, 'bad-origin', 'This request must come from the Poker Night page.');
     }
@@ -195,7 +238,8 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
     try {
       return await auth.recheck(session, liveTable === undefined ? undefined : duringPlay(session, liveTable));
     } catch (error) {
-      if (error instanceof Problem && error.code === 'not-member') reply.header('set-cookie', auth.cookieHeader(auth.cookie, '', 0));
+      if (error instanceof Problem && error.code === 'not-member')
+        reply.header('set-cookie', auth.cookieHeader(auth.cookie, '', 0));
       throw error;
     }
   };
@@ -213,15 +257,20 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
   app.get('/api/branding', async (_request, reply) => reply.header('cache-control', 'no-store').send(fluxer.branding));
   app.get('/readyz', async (_request, reply) => {
     const ready = fluxer.ready;
-    return reply.header('cache-control', 'no-store').code(ready ? 200 : 503).send({ status: ready ? 'ready' : 'not-ready' });
+    return reply
+      .header('cache-control', 'no-store')
+      .code(ready ? 200 : 503)
+      .send({ status: ready ? 'ready' : 'not-ready' });
   });
 
   app.get('/auth/login', async (request, reply) => {
+    if (limitAuth(request, reply)) return reply;
     const { location, cookie } = auth.login(parseCookies(request.headers.cookie).get(auth.flowCookie));
     return reply.header('set-cookie', cookie).header('cache-control', 'no-store').redirect(location, 302);
   });
 
   app.get<{ Querystring: Record<string, unknown> }>('/auth/callback', async (request, reply) => {
+    if (limitAuth(request, reply)) return reply;
     const cookies = parseCookies(request.headers.cookie);
     const setCookies = [auth.cookieHeader(auth.flowCookie, '', 0)];
     reply.header('cache-control', 'no-store');
@@ -234,12 +283,15 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
     } catch (error) {
       const code = error instanceof Problem ? error.code : 'signin-failed';
       if (!(error instanceof Problem)) request.log.error({ err: error }, 'sign-in failed');
-      const state = ['expired', 'cancelled', 'bot', 'not-member', 'busy', 'fluxer-unavailable'].includes(code) ? code : 'signin-failed';
+      const state = ['expired', 'cancelled', 'bot', 'not-member', 'busy', 'fluxer-unavailable'].includes(code)
+        ? code
+        : 'signin-failed';
       return reply.header('set-cookie', setCookies).redirect('/?auth=' + state, 302);
     }
   });
 
   app.post('/auth/logout', async (request, reply) => {
+    if (limitAuth(request, reply)) return reply;
     const session = auth.session(request.headers.cookie);
     if (session) {
       const confirmed = isRecord(request.body) && request.body.confirm === true;
@@ -249,7 +301,10 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
       auth.logout(session.hash);
       hub.close((connection) => connection.sessionHash === session.hash, 4001, 'signed-out');
     }
-    return reply.header('set-cookie', auth.cookieHeader(auth.cookie, '', 0)).code(204).send();
+    return reply
+      .header('set-cookie', auth.cookieHeader(auth.cookie, '', 0))
+      .code(204)
+      .send();
   });
 
   app.get<{ Querystring: { tableId?: unknown } }>('/api/session', async (request, reply) => {
@@ -269,12 +324,22 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
     return { tables: ledger.tables((await requireMember(requireSession(request), reply)).id) };
   });
 
-  app.get<TableRoute & { Querystring: { before?: unknown; beforeHand?: unknown; beforeAdjustment?: unknown } }>('/api/history/:tableId', async (request, reply) => {
-    reply.header('cache-control', 'no-store');
-    const member = await requireMember(requireSession(request), reply);
-    const { before, beforeHand, beforeAdjustment } = request.query;
-    return ledger.view(tableId(request), member.id, historyCursor(before), historyCursor(beforeHand), historyCursor(beforeAdjustment), botPosts);
-  });
+  app.get<TableRoute & { Querystring: { before?: unknown; beforeHand?: unknown; beforeAdjustment?: unknown } }>(
+    '/api/history/:tableId',
+    async (request, reply) => {
+      reply.header('cache-control', 'no-store');
+      const member = await requireMember(requireSession(request), reply);
+      const { before, beforeHand, beforeAdjustment } = request.query;
+      return ledger.view(
+        tableId(request),
+        member.id,
+        historyCursor(before),
+        historyCursor(beforeHand),
+        historyCursor(beforeAdjustment),
+        botPosts,
+      );
+    },
+  );
 
   app.get<TableRoute>('/api/history/:tableId/settings', async (request, reply) => {
     reply.header('cache-control', 'no-store');
@@ -300,15 +365,19 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
   const joinSchema = {
     body: { type: 'object', required: ['token'], properties: { token: { type: 'string', maxLength: 64 } } },
   };
-  app.post<TableRoute & { Body: { token: string } }>('/api/tables/:tableId/join', { schema: joinSchema }, async (request, reply) => {
-    const id = tableId(request);
-    const session = requireSession(request);
-    limitMutation(session);
-    const member = await requireMember(session, reply);
-    const result = tables.requestEntry(member.id, id, request.body.token);
-    if (result.changed) hub.broadcast(id);
-    return result.state;
-  });
+  app.post<TableRoute & { Body: { token: string } }>(
+    '/api/tables/:tableId/join',
+    { schema: joinSchema },
+    async (request, reply) => {
+      const id = tableId(request);
+      const session = requireSession(request);
+      limitMutation(session);
+      const member = await requireMember(session, reply);
+      const result = tables.requestEntry(member.id, id, request.body.token);
+      if (result.changed) hub.broadcast(id);
+      return result.state;
+    },
+  );
 
   app.get<TableRoute>('/api/tables/:tableId/entry-request', async (request, reply) => {
     reply.header('cache-control', 'no-store');
@@ -333,22 +402,31 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
   });
 
   const handleMessage = async (connection: Connection, message: unknown): Promise<void> => {
-    const reject = (code: string, error: string) => hub.send(connection, { v: PROTOCOL_VERSION, type: 'error', code, error });
+    const reject = (code: string, error: string) =>
+      hub.send(connection, { v: PROTOCOL_VERSION, type: 'error', code, error });
     if (!isRecord(message) || message.type !== 'command') return reject('unknown-message', 'Unknown message.');
-    if (message.v !== PROTOCOL_VERSION) return reject('protocol-version', 'Reload the page to get the current version.');
+    if (message.v !== PROTOCOL_VERSION)
+      return reject('protocol-version', 'Reload the page to get the current version.');
     const id = message.id;
-    if (typeof id !== 'string' || !COMMAND_ID.test(id)) return reject('bad-command', 'Commands need an ID of 8 to 64 letters, digits, - or _.');
-    const fail = (code: string, error: string) => hub.send(connection, { v: PROTOCOL_VERSION, type: 'ack', id, ok: false, code, error });
+    if (typeof id !== 'string' || !COMMAND_ID.test(id))
+      return reject('bad-command', 'Commands need an ID of 8 to 64 letters, digits, - or _.');
+    const fail = (code: string, error: string) =>
+      hub.send(connection, { v: PROTOCOL_VERSION, type: 'ack', id, ok: false, code, error });
     const session = auth.sessionByHash(connection.sessionHash);
     if (!session) {
       connection.socket.close(4001, 'signed-out');
       return;
     }
-    if (mutationLimit.take(session.user.id, now())) return fail('rate-limited', 'Too many actions. Wait a moment and try again.');
+    if (mutationLimit.take(session.user.id, now()))
+      return fail('rate-limited', 'Too many actions. Wait a moment and try again.');
     const command = message.command;
     try {
-      const allowDuringOutage = isRecord(command) && command.type === 'act' ? duringPlay(session, connection.tableId) : undefined;
-      if (!auth.freshMember(session.user.id) && !(allowDuringOutage?.() && auth.useCachedPlayMember(session, membershipError))) {
+      const allowDuringOutage =
+        isRecord(command) && command.type === 'act' ? duringPlay(session, connection.tableId) : undefined;
+      if (
+        !auth.freshMember(session.user.id) &&
+        !(allowDuringOutage?.() && auth.useCachedPlayMember(session, membershipError))
+      ) {
         await auth.recheck(session, allowDuringOutage);
       }
     } catch (error) {
@@ -361,53 +439,85 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
     const ack = play.command(session.user.id, connection.tableId, id, command);
     hub.send(connection, ack);
     // A replayed leave can acknowledge an earlier visit after the player has rejoined.
-    if (ack.ok && isRecord(command) && command.type === 'leave'
-      && tables.entryStatus(session.user.id, connection.tableId).status === 'none') {
+    if (
+      ack.ok &&
+      isRecord(command) &&
+      command.type === 'leave' &&
+      tables.entryStatus(session.user.id, connection.tableId).status === 'none'
+    ) {
       hub.close((c) => c.tableId === connection.tableId && c.userId === session.user.id, 4004, 'left-table');
     }
   };
 
   await app.register(fastifyWebsocket, { options: { maxPayload: MAX_MESSAGE_BYTES } });
 
-  app.get<TableRoute>('/ws/tables/:tableId', {
-    websocket: true,
-    preValidation: async (request) => {
-      if (request.headers.origin !== config.publicOrigin) throw new Problem(403, 'bad-origin', 'Unexpected origin.');
-      const id = tableId(request);
-      const session = requireSession(request);
-      const member = await auth.recheck(session, duringPlay(session, id));
-      tables.requireViewer(member.id, id);
+  app.get<TableRoute>(
+    '/ws/tables/:tableId',
+    {
+      websocket: true,
+      preValidation: async (request) => {
+        if (request.headers.origin !== config.publicOrigin) throw new Problem(403, 'bad-origin', 'Unexpected origin.');
+        const id = tableId(request);
+        const session = requireSession(request);
+        const member = await auth.recheck(session, duringPlay(session, id));
+        tables.requireViewer(member.id, id);
+      },
     },
-  }, (socket, request) => {
-    const session = auth.session(request.headers.cookie);
-    const id = tableId(request);
-    if (!session) {
-      socket.close(4001, 'signed-out');
-      return;
-    }
-    const connection: Connection = {
-      socket, tableId: id, userId: session.user.id, sessionHash: session.hash, expiresAt: session.expiresAt, alive: true,
-    };
-    let queue = Promise.resolve();
-    socket.on('message', (data, isBinary) => {
-      if (isBinary) {
-        socket.close(1003, 'Text messages only');
+    (socket, request) => {
+      const session = auth.session(request.headers.cookie);
+      const id = tableId(request);
+      if (!session) {
+        socket.close(4001, 'signed-out');
         return;
       }
-      let message: unknown;
-      try {
-        message = JSON.parse(data.toString());
-      } catch {
-        socket.close(1007, 'Invalid JSON');
-        return;
-      }
-      queue = queue.then(() => handleMessage(connection, message)).catch((error: unknown) => {
-        request.log.error({ err: error }, 'command failed');
-        hub.send(connection, { v: PROTOCOL_VERSION, type: 'error', code: 'internal', error: 'Something went wrong.' });
+      const connection: Connection = {
+        socket,
+        tableId: id,
+        userId: session.user.id,
+        sessionHash: session.hash,
+        expiresAt: session.expiresAt,
+        alive: true,
+      };
+      let queue = Promise.resolve();
+      let pendingMessages = 0;
+      socket.on('message', (data, isBinary) => {
+        if (isBinary) {
+          socket.close(1003, 'Text messages only');
+          return;
+        }
+        let message: unknown;
+        try {
+          message = JSON.parse(data.toString());
+        } catch {
+          socket.close(1007, 'Invalid JSON');
+          return;
+        }
+        if (pendingMessages >= MAX_PENDING_SOCKET_MESSAGES) {
+          socket.close(1008, 'Too many pending messages');
+          return;
+        }
+        pendingMessages += 1;
+        queue = queue
+          .then(() => {
+            if (connection.socket.readyState !== connection.socket.OPEN) return;
+            return handleMessage(connection, message);
+          })
+          .catch((error: unknown) => {
+            request.log.error({ err: error }, 'command failed');
+            hub.send(connection, {
+              v: PROTOCOL_VERSION,
+              type: 'error',
+              code: 'internal',
+              error: 'Something went wrong.',
+            });
+          })
+          .finally(() => {
+            pendingMessages -= 1;
+          });
       });
-    });
-    hub.add(connection);
-  });
+      hub.add(connection);
+    },
+  );
 
   const webRoot = fileURLToPath(new URL('../web/', import.meta.url));
   const assetRoot = join(webRoot, 'assets') + sep;
@@ -419,7 +529,13 @@ export async function buildApp({ config, db, now = Date.now, logger = true, deck
       res.header('cache-control', path.startsWith(assetRoot) ? 'public, max-age=31536000, immutable' : 'no-cache');
     },
   });
-  for (const path of ['/tables/:tableId', '/tables/:tableId/manage', '/join/:tableId', '/history', '/history/:tableId']) {
+  for (const path of [
+    '/tables/:tableId',
+    '/tables/:tableId/manage',
+    '/join/:tableId',
+    '/history',
+    '/history/:tableId',
+  ]) {
     app.get(path, async (_request, reply) => reply.header('cache-control', 'no-cache').sendFile('index.html'));
   }
 

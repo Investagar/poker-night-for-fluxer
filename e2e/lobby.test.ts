@@ -2,7 +2,16 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
-import { activate, artifacts, buyInAndWaitForSeat, chooseTableUnits, launch, player, signIn, Stack } from './support.ts';
+import {
+  activate,
+  artifacts,
+  buyInAndWaitForSeat,
+  chooseTableUnits,
+  launch,
+  player,
+  signIn,
+  Stack,
+} from './support.ts';
 
 let stack: Stack;
 let browser: Browser;
@@ -21,7 +30,11 @@ after(async () => {
   await stack?.stop();
 });
 
-const seat = (page: Page, n: number) => page.getByRole('list', { name: 'Seats' }).getByRole('listitem').nth(n - 1);
+const seat = (page: Page, n: number) =>
+  page
+    .getByRole('list', { name: 'Seats' })
+    .getByRole('listitem')
+    .nth(n - 1);
 
 test('signed-out and not-a-member states', async () => {
   const { page, context } = await player(browser, stack, '2002');
@@ -81,7 +94,10 @@ test('a dropped guest reconnects to the same seat', async () => {
   await seat(guest, 2).getByText('You').waitFor();
   const [opponent, ownSeat] = await Promise.all([seat(guest, 1).boundingBox(), seat(guest, 2).boundingBox()]);
   assert.ok(opponent && ownSeat && opponent.y < ownSeat.y);
-  assert.ok(Math.abs(opponent.x + opponent.width / 2 - ownSeat.x - ownSeat.width / 2) < 1, 'heads-up players sit across the felt');
+  assert.ok(
+    Math.abs(opponent.x + opponent.width / 2 - ownSeat.x - ownSeat.width / 2) < 1,
+    'heads-up players sit across the felt',
+  );
   await seat(host, 2).getByText('Player 2').waitFor();
   await seat(host, 2).getByText('Offline').waitFor({ state: 'hidden' });
 });
@@ -140,12 +156,23 @@ test('mobile width keeps every seat readable without horizontal scrolling', asyn
   await seat(page, 10).getByText('Player 10').waitFor();
   for (const width of [320, 390, 681, 1280]) {
     await page.setViewportSize({ width, height: width < 400 ? 844 : 900 });
-    const layoutFits = await page.getByRole('list', { name: 'Seats' }).getByRole('listitem').evaluateAll((seats) => {
-      const boxes = seats.map((seat) => seat.getBoundingClientRect());
-      return document.documentElement.scrollWidth <= innerWidth && boxes.every((a, i) =>
-        a.left >= 0 && a.right <= innerWidth && !boxes.slice(i + 1).some((b) =>
-          a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom));
-    });
+    const layoutFits = await page
+      .getByRole('list', { name: 'Seats' })
+      .getByRole('listitem')
+      .evaluateAll((seats) => {
+        const boxes = seats.map((seat) => seat.getBoundingClientRect());
+        return (
+          document.documentElement.scrollWidth <= innerWidth &&
+          boxes.every(
+            (a, i) =>
+              a.left >= 0 &&
+              a.right <= innerWidth &&
+              !boxes
+                .slice(i + 1)
+                .some((b) => a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom),
+          )
+        );
+      });
     assert.ok(layoutFits, `ten seats fit without overlap at ${width}px`);
   }
   await page.setViewportSize({ width: 390, height: 844 });
@@ -190,7 +217,10 @@ test('a pending entry survives guest reload, a dropped poll, and invite replacem
   await panel.getByText('New invite link created').waitFor();
   const replacement = await field.inputValue();
   assert.notEqual(replacement, original);
-  await otherTab.waitForFunction((expected) => document.querySelector<HTMLInputElement>('#invite-link')?.value === expected, replacement);
+  await otherTab.waitForFunction(
+    (expected) => document.querySelector<HTMLInputElement>('#invite-link')?.value === expected,
+    replacement,
+  );
   await otherTab.close();
   await master.keyboard.press('Escape');
   await inviteButton.click();
@@ -201,10 +231,14 @@ test('a pending entry survives guest reload, a dropped poll, and invite replacem
   await waiting.waitFor({ timeout: 4_000 });
   assert.equal(await guestPage.getByRole('button', { name: 'Buy in', exact: true }).count(), 0);
   let failed = false;
-  await guestPage.route((url) => url.pathname === `/api${new URL(joinUrl).pathname}`, (route) => {
-    failed = true;
-    return route.abort();
-  }, { times: 1 });
+  await guestPage.route(
+    (url) => url.pathname === `/api${new URL(joinUrl).pathname}`,
+    (route) => {
+      failed = true;
+      return route.abort();
+    },
+    { times: 1 },
+  );
   await guestPage.reload();
   await waiting.waitFor();
   assert.equal(failed, true, 'the pending spectator view recovered from a failed connection preflight');

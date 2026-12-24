@@ -5,7 +5,18 @@ import { type Card, parseCard } from '../server/game/cards.ts';
 import { REVEAL_MS, SHOWDOWN_HOLD_MS, SHOWN_HOLD_MS } from '../server/game/engine.ts';
 import { shuffledDeck } from '../server/game/shuffle.ts';
 import { type Ack, type Command, type LedgerView, PROTOCOL_VERSION, type Snapshot } from '../server/protocol.ts';
-import { type Client, connect, admitGuest, configureTable, harness, type Harness, listen, ORIGIN, request, signIn } from './helpers.ts';
+import {
+  type Client,
+  connect,
+  admitGuest,
+  configureTable,
+  harness,
+  type Harness,
+  listen,
+  ORIGIN,
+  request,
+  signIn,
+} from './helpers.ts';
 
 let h: Harness;
 let nextDeck: Card[] | null = null;
@@ -35,7 +46,11 @@ interface Table {
 /** Host 1001 plus guests, seated 1..n; the host funds themselves, guests are approved with their stack.
  * `firstDealer` pins the button draw through the test seam; hosts still cannot choose it on the wire. */
 async function setup(players: number, hostGraceMs?: number, firstDealer?: number): Promise<Table> {
-  h = await harness({ deck: () => (nextDeck ? [...nextDeck] : shuffledDeck()), hostGraceMs, dealer: firstDealer === undefined ? undefined : () => firstDealer });
+  h = await harness({
+    deck: () => (nextDeck ? [...nextDeck] : shuffledDeck()),
+    hostGraceMs,
+    dealer: firstDealer === undefined ? undefined : () => firstDealer,
+  });
   const users = Array.from({ length: players }, (_, i) => String(1001 + i));
   const cookies = await Promise.all(users.map((id) => signIn(h, id)));
   const { tableId, invite } = (await request(h, 'POST', '/api/tables', cookies[0])).json();
@@ -58,8 +73,13 @@ function ok(ack: Ack): void {
   assert.ok(ack.ok, ack.ok ? '' : `${ack.code}: ${ack.error}`);
 }
 
-const buyIn = (userId: string, chips = 1000, amountMinor = 0, currency = 'USD'): Command =>
-  ({ type: 'buyin', userId, amountMinor, currency, chips });
+const buyIn = (userId: string, chips = 1000, amountMinor = 0, currency = 'USD'): Command => ({
+  type: 'buyin',
+  userId,
+  amountMinor,
+  currency,
+  chips,
+});
 
 function view(t: Table, player = 0): Snapshot {
   return h.play.view(t.tableId, t.users[player], new Set());
@@ -69,7 +89,13 @@ function view(t: Table, player = 0): Snapshot {
 function actNow(t: Table, action: string, amount?: number): Ack {
   const hand = view(t).hand!;
   const player = t.users.findIndex((_, i) => view(t, i).you.seat === hand.toAct);
-  return run(t, player, { type: 'act', handId: hand.id, turn: hand.turn, action, ...(amount === undefined ? {} : { amount }) });
+  return run(t, player, {
+    type: 'act',
+    handId: hand.id,
+    turn: hand.turn,
+    action,
+    ...(amount === undefined ? {} : { amount }),
+  });
 }
 
 async function startThree(firstDealer = 1): Promise<Table> {
@@ -133,9 +159,16 @@ test('a full hand over sockets: each player sees only their own cards until show
   for (const result of results) {
     assert.equal(result.hand, null);
     assert.deepEqual(result.last.board, ['2s', '5h', '9c', 'Jd', '3s']);
-    assert.deepEqual(result.last.shown.map((s: { seat: number }) => s.seat), [2, 3], 'only live hands are shown');
+    assert.deepEqual(
+      result.last.shown.map((s: { seat: number }) => s.seat),
+      [2, 3],
+      'only live hands are shown',
+    );
     assert.deepEqual(result.last.pots, [{ amount: 20, eligible: [2, 3], winners: [{ seat: 2, amount: 20 }] }]);
-    assert.deepEqual(result.seats.slice(0, 3).map((s: { stack: number }) => s.stack), [1000, 1010, 990]);
+    assert.deepEqual(
+      result.seats.slice(0, 3).map((s: { stack: number }) => s.stack),
+      [1000, 1010, 990],
+    );
   }
 
   const holes: Record<number, string[]> = { 1: ['7h', '2c'], 2: ['As', 'Ad'], 3: ['Kc', 'Kd'] };
@@ -161,7 +194,14 @@ test('command shapes are checked at the boundary', async () => {
   await socket.next((m) => m.type === 'snapshot');
   socket.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, type: 'command', id: 'short', command: { type: 'buyin' } }));
   assert.equal((await socket.next((m) => m.type === 'error')).code, 'bad-command');
-  socket.ws.send(JSON.stringify({ v: 3, type: 'command', id: 'old-client-1', command: { type: 'buyin', amountMinor: 0, chips: 1000, currency: 'USD' } }));
+  socket.ws.send(
+    JSON.stringify({
+      v: 3,
+      type: 'command',
+      id: 'old-client-1',
+      command: { type: 'buyin', amountMinor: 0, chips: 1000, currency: 'USD' },
+    }),
+  );
   assert.equal((await socket.next((m) => m.type === 'error')).code, 'protocol-version');
   for (const [command, code] of [
     [{ type: 'teleport' }, 'unknown-command'],
@@ -176,11 +216,72 @@ test('command shapes are checked at the boundary', async () => {
     [{ type: 'cashout', userId: '1002', amountMinor: 2000, chips: 1000.5, currency: 'USD' }, 'bad-command'],
     [{ type: 'cashout', userId: '', amountMinor: 2000, chips: 1000, currency: 'USD' }, 'bad-command'],
     [{ type: 'cashout', userId: 'no', amountMinor: 2000, chips: 1000, currency: 'USD' }, 'bad-command'],
-    [{ type: 'settings', settings: { smallBlind: 10, bigBlind: 5, turnSeconds: 30, startingChips: 1000, buyInMinor: 0, currency: 'USD' } }, 'bad-settings'],
-    [{ type: 'settings', settings: { smallBlind: 5, bigBlind: 10, turnSeconds: 30, startingChips: 1000, buyInMinor: 2000, currency: 'usd' } }, 'bad-settings'],
-    [{ type: 'settings', settings: { smallBlind: 5, bigBlind: 10, turnSeconds: 30, startingChips: 1000, buyInMinor: 0, currency: 'USD', displayUnit: 'dollars' } }, 'bad-settings'],
-    [{ type: 'settings', settings: { smallBlind: 5, bigBlind: 10, turnSeconds: 30, startingChips: 1000, buyInMinor: 0, currency: 'USD', chipValueMinor: 0 } }, 'bad-settings'],
-    [{ type: 'settings', settings: { smallBlind: 5, bigBlind: 10, turnSeconds: 30, startingChips: 1000, buyInMinor: 0, currency: 'USD', chipValueMinor: 99.5 } }, 'bad-settings'],
+    [
+      {
+        type: 'settings',
+        settings: { smallBlind: 10, bigBlind: 5, turnSeconds: 30, startingChips: 1000, buyInMinor: 0, currency: 'USD' },
+      },
+      'bad-settings',
+    ],
+    [
+      {
+        type: 'settings',
+        settings: {
+          smallBlind: 5,
+          bigBlind: 10,
+          turnSeconds: 30,
+          startingChips: 1000,
+          buyInMinor: 2000,
+          currency: 'usd',
+        },
+      },
+      'bad-settings',
+    ],
+    [
+      {
+        type: 'settings',
+        settings: {
+          smallBlind: 5,
+          bigBlind: 10,
+          turnSeconds: 30,
+          startingChips: 1000,
+          buyInMinor: 0,
+          currency: 'USD',
+          displayUnit: 'dollars',
+        },
+      },
+      'bad-settings',
+    ],
+    [
+      {
+        type: 'settings',
+        settings: {
+          smallBlind: 5,
+          bigBlind: 10,
+          turnSeconds: 30,
+          startingChips: 1000,
+          buyInMinor: 0,
+          currency: 'USD',
+          chipValueMinor: 0,
+        },
+      },
+      'bad-settings',
+    ],
+    [
+      {
+        type: 'settings',
+        settings: {
+          smallBlind: 5,
+          bigBlind: 10,
+          turnSeconds: 30,
+          startingChips: 1000,
+          buyInMinor: 0,
+          currency: 'USD',
+          chipValueMinor: 99.5,
+        },
+      },
+      'bad-settings',
+    ],
     [{ type: 'start', dealer: 1 }, 'bad-command'],
     [{ type: 'randomize-dealer' }, 'unknown-command'],
   ] as const) {
@@ -200,8 +301,14 @@ test('host-only commands, settings between hands, and the buy-in rules', async (
   // is retried with the new currency below.
   const requestEntry = request(h, 'POST', `/api/tables/${tableId}/join`, guestCookie, { token: invite });
   const settings = {
-    smallBlind: 25, bigBlind: 50, turnSeconds: 20, startingChips: 5000, buyInMinor: 1050, currency: 'EUR',
-    displayUnit: 'chips', chipValueMinor: 100,
+    smallBlind: 25,
+    bigBlind: 50,
+    turnSeconds: 20,
+    startingChips: 5000,
+    buyInMinor: 1050,
+    currency: 'EUR',
+    displayUnit: 'chips',
+    chipValueMinor: 100,
   };
   const { requestId } = (await requestEntry).json();
   for (const command of [
@@ -226,12 +333,19 @@ test('host-only commands, settings between hands, and the buy-in rules', async (
   assert.equal(early.ok ? '' : early.code, 'not-enough-players');
   ok(run(t, 0, buyIn(t.users[0], 5000, 1050, 'EUR')));
   // Approve with the new EUR terms: the queued request plus the master's buyin seat and fund the guest at once.
-  const pending = h.db.prepare('SELECT id FROM table_entry_requests WHERE table_id = ? AND user_id = ? AND declined = 0')
+  const pending = h.db
+    .prepare('SELECT id FROM table_entry_requests WHERE table_id = ? AND user_id = ? AND declined = 0')
     .get(tableId, '1002') as { id: number } | undefined;
   const approval = { ...buyIn(t.users[1], 5000, 1050, 'EUR'), requestId: pending!.id };
   ok(run(t, 0, approval));
   assert.equal(view(t, 1).seats[1]!.stack, 5000);
-  for (const command of [{ type: 'settings', settings }, { type: 'start' }, { type: 'stop' }, { type: 'resume' }, { type: 'close' }]) {
+  for (const command of [
+    { type: 'settings', settings },
+    { type: 'start' },
+    { type: 'stop' },
+    { type: 'resume' },
+    { type: 'close' },
+  ]) {
     const ack = run(t, 1, command);
     assert.equal(ack.ok ? 'ok' : ack.code, 'host-only');
   }
@@ -242,7 +356,11 @@ test('host-only commands, settings between hands, and the buy-in rules', async (
   // Bust the guest and reissue at 4500 so the stack is odd.
   ok(run(t, 0, { type: 'cashout', userId: t.users[1], amountMinor: 2200, currency: 'EUR', chips: 5000 }));
   const staleApproval = run(t, 0, approval);
-  assert.equal(staleApproval.ok ? 'ok' : staleApproval.code, 'stale-buyin', 'a spent request must not fund an empty seat');
+  assert.equal(
+    staleApproval.ok ? 'ok' : staleApproval.code,
+    'stale-buyin',
+    'a spent request must not fund an empty seat',
+  );
   ok(run(t, 0, buyIn(t.users[1], 4500, 2200, 'EUR')));
   assert.equal(view(t, 1).seats[1]!.stack, 4500);
   ok(run(t, 0, { type: 'start' }));
@@ -250,7 +368,11 @@ test('host-only commands, settings between hands, and the buy-in rules', async (
   const during = run(t, 0, { type: 'settings', settings });
   assert.equal(during.ok ? '' : during.code, 'hand-in-progress');
   const hand = view(t).hand!;
-  assert.deepEqual([hand.dealer, hand.smallBlind, hand.bigBlind, hand.toAct], [2, 2, 1, 2], 'heads-up: the dealer posts the small blind and acts first');
+  assert.deepEqual(
+    [hand.dealer, hand.smallBlind, hand.bigBlind, hand.toAct],
+    [2, 2, 1, 2],
+    'heads-up: the dealer posts the small blind and acts first',
+  );
 });
 
 test('turn time changes mid-hand apply from the next turn without moving the current deadline', async () => {
@@ -283,12 +405,18 @@ test('only the host can change display between hands without changing stacks or 
   assert.equal(watcher.you.options, null);
   const after = (await request(h, 'GET', history, t.cookies[0])).json() as LedgerView;
   assert.deepEqual(after.entries, before.entries);
-  assert.deepEqual(view(t).seats.map((seat) => seat?.stack), stacks);
+  assert.deepEqual(
+    view(t).seats.map((seat) => seat?.stack),
+    stacks,
+  );
   assert.equal((await request(h, 'GET', `${history}/settings`, t.cookies[1])).json().settings.displayUnit, 'currency');
   assert.equal((await request(h, 'GET', `${history}/settings`, guest)).statusCode, 404);
   await admitGuest(h, t.tableId, '1003', guest, t.invite, { amountMinor: 1250 });
-  assert.equal(h.play.view(t.tableId, '1003', new Set()).settings.displayUnit, 'currency',
-    'approving a player leaves the existing display alone');
+  assert.equal(
+    h.play.view(t.tableId, '1003', new Set()).settings.displayUnit,
+    'currency',
+    'approving a player leaves the existing display alone',
+  );
   ok(run(t, 0, { type: 'start' }));
   const opening = view(t).hand;
   const during = run(t, 0, { type: 'settings', settings: { displayUnit: 'chips' } });
@@ -303,7 +431,12 @@ test('disjoint settings edits preserve both changes regardless of arrival order'
   assert.equal(view(t).settings.turnSeconds, 60);
   ok(run(t, 0, { type: 'settings', settings: { turnSeconds: 45 } }));
   assert.deepEqual(
-    [view(t).settings.turnSeconds, view(t).settings.displayUnit, view(t).settings.chipValueMinor, view(t).settings.smallBlind],
+    [
+      view(t).settings.turnSeconds,
+      view(t).settings.displayUnit,
+      view(t).settings.chipValueMinor,
+      view(t).settings.smallBlind,
+    ],
     [45, 'currency', 25, 3],
   );
   const invalid = run(t, 0, { type: 'settings', settings: { bigBlind: 2 } });
@@ -326,11 +459,28 @@ test('invite guests spectate privately and approval seats them for the next deal
   try {
     const watching = await socket.next((m) => m.type === 'snapshot');
     assert.equal(watching.hand.id, 1);
-    assert.deepEqual(watching.you, { seat: 0, cards: [], options: null, boughtIn: false, spectating: true, revealUntil: null });
+    assert.deepEqual(watching.you, {
+      seat: 0,
+      cards: [],
+      options: null,
+      boughtIn: false,
+      spectating: true,
+      revealUntil: null,
+    });
     assert.deepEqual(watching.entryRequests, []);
-    socket.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, type: 'command', id: 'not-a-player', command: {
-      type: 'act', handId: 1, turn: watching.hand.turn, action: 'fold',
-    } }));
+    socket.ws.send(
+      JSON.stringify({
+        v: PROTOCOL_VERSION,
+        type: 'command',
+        id: 'not-a-player',
+        command: {
+          type: 'act',
+          handId: 1,
+          turn: watching.hand.turn,
+          action: 'fold',
+        },
+      }),
+    );
     assert.equal((await socket.next((m) => m.type === 'ack')).code, 'not-seated');
     ok(run(t, 0, { type: 'decline-entry', requestId: requested.requestId }));
     assert.equal((await socket.closed).code, 4005);
@@ -338,7 +488,11 @@ test('invite guests spectate privately and approval seats them for the next deal
   } finally {
     socket.ws.close();
   }
-  assert.equal(await admitGuest(h, t.tableId, '1004', guest, t.invite), 4, 'a fresh request can be approved during play');
+  assert.equal(
+    await admitGuest(h, t.tableId, '1004', guest, t.invite),
+    4,
+    'a fresh request can be approved during play',
+  );
   const inProgress = (await request(h, 'GET', url, guest)).json<Snapshot>();
   assert.equal(inProgress.hand?.id, 1);
   assert.equal(inProgress.seats[3]?.hand, null);
@@ -381,7 +535,10 @@ test('only an uncontested winner can show within seven seconds; hide and timeout
       ok(run(t, winnerIndex, { type: 'reveal', handId: id, show: decision === 'show' }));
     }
     assert.equal(view(t, winnerIndex).you.revealUntil, null);
-    assert.deepEqual(view(t).last?.shown.flatMap((hand) => hand.cards), decision === 'show' ? cards : []);
+    assert.deepEqual(
+      view(t).last?.shown.flatMap((hand) => hand.cards),
+      decision === 'show' ? cards : [],
+    );
     assert.deepEqual((await history()).hands[0].shown, view(t).last?.shown);
   }
 });
@@ -401,12 +558,19 @@ test('a late uncontested show keeps the winning cards visible for the full hold 
   ok(run(t, winnerIndex, { type: 'reveal', handId: id, show: true }));
   const shownAt = h.clock.now;
   assert.equal(view(t).game.nextHandAt, shownAt + SHOWN_HOLD_MS);
-  assert.deepEqual(view(t).last?.shown.map((hand) => hand.cards), [winnerCards]);
+  assert.deepEqual(
+    view(t).last?.shown.map((hand) => hand.cards),
+    [winnerCards],
+  );
   h.clock.now = shownAt + SHOWN_HOLD_MS - 1;
   h.play.wake(t.tableId);
   const waiting = view(t);
   assert.equal(waiting.hand, null, 'the next hand waits for the display hold');
-  assert.deepEqual(waiting.last?.shown.map((hand) => hand.cards), [winnerCards], 'shown cards stay visible');
+  assert.deepEqual(
+    waiting.last?.shown.map((hand) => hand.cards),
+    [winnerCards],
+    'shown cards stay visible',
+  );
   h.clock.now = shownAt + SHOWN_HOLD_MS;
   h.play.wake(t.tableId);
   const next = view(t);
@@ -476,15 +640,26 @@ test('the host can deal the next hand early only after the winner decides', asyn
 
 test('a paused stack correction cannot change committed chips and an all-in correction waits for payout', async () => {
   const t = await setup(3, undefined, 1);
-  const adjust = (userId: string, expectedStack: number, stack: number, reason?: string): Command =>
-    ({ type: 'adjust-stack', userId, expectedStack, stack, ...(reason === undefined ? {} : { reason }) });
+  const adjust = (userId: string, expectedStack: number, stack: number, reason?: string): Command => ({
+    type: 'adjust-stack',
+    userId,
+    expectedStack,
+    stack,
+    ...(reason === undefined ? {} : { reason }),
+  });
   // The reason is optional: an omitted or blank note is kept as an empty string.
   const blank = run(t, 0, adjust(t.users[0], 1000, 100, '   '));
   assert.equal(blank.ok ? 'ok' : blank.code, 'ok');
-  assert.equal((await request(h, 'GET', `/api/history/${t.tableId}`, t.cookies[0])).json<LedgerView>().adjustments[0].reason, '');
+  assert.equal(
+    (await request(h, 'GET', `/api/history/${t.tableId}`, t.cookies[0])).json<LedgerView>().adjustments[0].reason,
+    '',
+  );
   const omitted = run(t, 0, adjust(t.users[0], 100, 200));
   assert.equal(omitted.ok ? 'ok' : omitted.code, 'ok');
-  assert.equal((await request(h, 'GET', `/api/history/${t.tableId}`, t.cookies[0])).json<LedgerView>().adjustments[0].reason, '');
+  assert.equal(
+    (await request(h, 'GET', `/api/history/${t.tableId}`, t.cookies[0])).json<LedgerView>().adjustments[0].reason,
+    '',
+  );
   // Overlong notes are refused; the stack stays at 200.
   const tooLong = run(t, 0, adjust(t.users[0], 200, 300, 'x'.repeat(121)));
   assert.equal(tooLong.ok ? 'ok' : tooLong.code, 'bad-command');
@@ -522,23 +697,45 @@ test('a paused stack correction cannot change committed chips and an all-in corr
   ok(actNow(t, 'bet', 50));
   ok(actNow(t, 'call'));
   assert.deepEqual(view(t).hand?.pots, [{ amount: 300 }, { amount: 100 }]);
-  assert.deepEqual(view(t).actions.slice(-2).map(({ action, amount, spent }) => [action, amount, spent]), [['bet', 50, 50], ['call', 50, 50]]);
+  assert.deepEqual(
+    view(t)
+      .actions.slice(-2)
+      .map(({ action, amount, spent }) => [action, amount, spent]),
+    [
+      ['bet', 50, 50],
+      ['call', 50, 50],
+    ],
+  );
   while (view(t).hand) ok(actNow(t, 'check'));
   assert.equal(view(t).seats[0]?.stack, 350, 'queued chips increase the stack only after it wins the main pot');
   assert.equal(view(t).seats[0]?.pendingAdjustment, null);
   const path = `/api/history/${t.tableId}`;
   const all = (await request(h, 'GET', path, t.cookies[0])).json<LedgerView>();
   // The host's optional-reason explorations and the queued all-in edit are all recorded.
-  assert.deepEqual(all.adjustments.map((entry) => entry.delta), [50, 50, -100, 100, -900]);
+  assert.deepEqual(
+    all.adjustments.map((entry) => entry.delta),
+    [50, 50, -100, 100, -900],
+  );
   assert.equal(all.adjustments[0].appliedAt, h.clock.now);
   assert.equal(all.entries.length, 3, 'edits do not create a monetary receipt');
   const mine = (await request(h, 'GET', path, t.cookies[1])).json<LedgerView>();
-  assert.deepEqual(mine.adjustments.map((entry) => entry.delta), [50]);
+  assert.deepEqual(
+    mine.adjustments.map((entry) => entry.delta),
+    [50],
+  );
   // Paging at the queued pair's boundary keeps everything from before the pause queue.
-  const older = (await request(h, 'GET', `${path}?beforeAdjustment=${all.adjustments[0].id}`, t.cookies[0])).json<LedgerView>();
-  assert.deepEqual(older.adjustments.map((entry) => entry.delta), [50, -100, 100, -900]);
+  const older = (
+    await request(h, 'GET', `${path}?beforeAdjustment=${all.adjustments[0].id}`, t.cookies[0])
+  ).json<LedgerView>();
+  assert.deepEqual(
+    older.adjustments.map((entry) => entry.delta),
+    [50, -100, 100, -900],
+  );
   // Every reason is kept, blank or not; the list is newest first.
-  assert.deepEqual(all.adjustments.map((entry) => entry.reason), ['', 'Seat up a stack', 'Correct the play-chip count', '', '']);
+  assert.deepEqual(
+    all.adjustments.map((entry) => entry.reason),
+    ['', 'Seat up a stack', 'Correct the play-chip count', '', ''],
+  );
 });
 
 test('only the last table-master tab starts handoff, and voluntary transfer withdraws former permissions', async () => {
@@ -628,7 +825,11 @@ test('the server clock owns deadlines: a missed turn checks or folds, two make t
   }
   const flop = view(t);
   assert.equal(flop.hand!.street, 'turn');
-  assert.deepEqual(flop.seats.slice(0, 3).map((s) => s!.away), [false, false, true], 'two misses in a row make seat 3 away; acting resets seat 2');
+  assert.deepEqual(
+    flop.seats.slice(0, 3).map((s) => s!.away),
+    [false, false, true],
+    'two misses in a row make seat 3 away; acting resets seat 2',
+  );
   h.clock.now += 30_000;
   h.play.wake(t.tableId);
   const finished = view(t);
@@ -676,7 +877,10 @@ test('a server restart pauses the interrupted hand until the host resumes; downt
   assert.equal(paused.game.paused, true);
   assert.equal(paused.hand!.deadline, null);
   assert.equal(paused.hand!.turn, before.hand!.turn);
-  assert.deepEqual(paused.seats.map((s) => s?.stack), before.seats.map((s) => s?.stack));
+  assert.deepEqual(
+    paused.seats.map((s) => s?.stack),
+    before.seats.map((s) => s?.stack),
+  );
   assert.equal(paused.you.options, null);
   h.play.wake(t.tableId);
   assert.equal(view(t).hand!.turn, before.hand!.turn, 'no timeout while paused');
@@ -710,7 +914,7 @@ test('hands repeat on the server clock and the button moves to the next eligible
   h.clock.now += REVEAL_MS;
   h.play.wake(t.tableId);
   assert.equal(view(t).hand!.id, 2);
-  assert.equal(view(t).hand!.dealer, drawn % 3 + 1);
+  assert.equal(view(t).hand!.dealer, (drawn % 3) + 1);
 
   ok(run(t, 0, { type: 'stop' }));
   while (view(t).hand) ok(actNow(t, 'fold'));
@@ -719,7 +923,7 @@ test('hands repeat on the server clock and the button moves to the next eligible
   ok(run(t, 0, { type: 'start' }));
   h.clock.now = view(t).game.nextHandAt!;
   h.play.wake(t.tableId);
-  assert.equal(view(t).hand!.dealer, (drawn + 1) % 3 + 1);
+  assert.equal(view(t).hand!.dealer, ((drawn + 1) % 3) + 1);
 });
 
 test('busted players rebuy between hands; leaving needs an empty stack; the host closes between hands', async () => {
@@ -728,13 +932,29 @@ test('busted players rebuy between hands; leaving needs an empty stack; the host
   const guestCookie = await signIn(h, '1002');
   const { tableId, invite } = (await request(h, 'POST', '/api/tables', hostCookie)).json();
   const t: Table = { tableId, invite, cookies: [hostCookie, guestCookie], users: ['1001', '1002'] };
-  ok(run(t, 0, { type: 'settings', settings: { displayUnit: 'chips', smallBlind: 5, bigBlind: 10, turnSeconds: 30, startingChips: 100, buyInMinor: 500, currency: 'USD' } }));
+  ok(
+    run(t, 0, {
+      type: 'settings',
+      settings: {
+        displayUnit: 'chips',
+        smallBlind: 5,
+        bigBlind: 10,
+        turnSeconds: 30,
+        startingChips: 100,
+        buyInMinor: 500,
+        currency: 'USD',
+      },
+    }),
+  );
   // The queued request is approved with the small 100-chip terms; the host funds themselves too.
   const requestEntry = request(h, 'POST', `/api/tables/${tableId}/join`, guestCookie, { token: invite });
   await requestEntry;
-  const pending = h.db.prepare('SELECT id FROM table_entry_requests WHERE table_id = ? AND user_id = ? AND declined = 0')
+  const pending = h.db
+    .prepare('SELECT id FROM table_entry_requests WHERE table_id = ? AND user_id = ? AND declined = 0')
     .get(tableId, '1002') as { id: number } | undefined;
-  ok(run(t, 0, { type: 'buyin', userId: '1002', amountMinor: 500, currency: 'USD', chips: 100, requestId: pending!.id }));
+  ok(
+    run(t, 0, { type: 'buyin', userId: '1002', amountMinor: 500, currency: 'USD', chips: 100, requestId: pending!.id }),
+  );
   ok(run(t, 0, buyIn(t.users[0], 100, 500)));
   nextDeck = stackedDeck([2, 1], { 1: 'As Ad', 2: '7h 2c' }, 'Ks 9d 4c 3h 8s');
   ok(run(t, 0, { type: 'start' }));
@@ -748,13 +968,33 @@ test('busted players rebuy between hands; leaving needs an empty stack; the host
   const leaveRich = run(t, 0, { type: 'leave' });
   assert.equal(leaveRich.ok ? '' : leaveRich.code, 'host-stays');
   ok(run(t, 0, buyIn(guestId, 100, 500)));
-  assert.equal(view(t).game.nextHandAt, done.last!.endedAt + SHOWDOWN_HOLD_MS, 'an immediate rebuy preserves the showdown hold');
+  assert.equal(
+    view(t).game.nextHandAt,
+    done.last!.endedAt + SHOWDOWN_HOLD_MS,
+    'an immediate rebuy preserves the showdown hold',
+  );
   ok(run(t, 0, { type: 'stop' }));
 
   // Real cash-outs: each remaining stack leaves the game as an external settlement.
-  ok(run(t, 0, { type: 'cashout', userId: guestId, amountMinor: view(t).seats[1]!.stack * 5, currency: 'USD', chips: view(t).seats[1]!.stack }));
+  ok(
+    run(t, 0, {
+      type: 'cashout',
+      userId: guestId,
+      amountMinor: view(t).seats[1]!.stack * 5,
+      currency: 'USD',
+      chips: view(t).seats[1]!.stack,
+    }),
+  );
   assert.equal(view(t).seats[1]!.stack, 0, 'the cashed-out stack leaves the game');
-  ok(run(t, 0, { type: 'cashout', userId: '1001', amountMinor: view(t).seats[0]!.stack * 5, currency: 'USD', chips: view(t).seats[0]!.stack }));
+  ok(
+    run(t, 0, {
+      type: 'cashout',
+      userId: '1001',
+      amountMinor: view(t).seats[0]!.stack * 5,
+      currency: 'USD',
+      chips: view(t).seats[0]!.stack,
+    }),
+  );
   assert.equal(view(t).seats[0]!.stack, 0, 'the host cashes out too');
   ok(run(t, 1, { type: 'leave' }));
   assert.equal(h.tables.seatOf(t.tableId, guestId), null);
@@ -775,7 +1015,9 @@ test('leaving over the socket closes that player’s table sockets', async () =>
   const port = await listen(h);
   const socket = await connect(port, t.tableId, { origin: ORIGIN, cookie: t.cookies[1] });
   await socket.next((m) => m.type === 'snapshot');
-  socket.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, type: 'command', id: 'leave-now-1', command: { type: 'leave' } }));
+  socket.ws.send(
+    JSON.stringify({ v: PROTOCOL_VERSION, type: 'command', id: 'leave-now-1', command: { type: 'leave' } }),
+  );
   assert.equal((await socket.next((m) => m.type === 'ack')).ok, true);
   assert.equal((await socket.closed).code, 4004);
 
@@ -783,7 +1025,9 @@ test('leaving over the socket closes that player’s table sockets', async () =>
   const rejoined = await connect(port, t.tableId, { origin: ORIGIN, cookie: t.cookies[1] });
   try {
     await rejoined.next((m) => m.type === 'snapshot');
-    rejoined.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, type: 'command', id: 'leave-now-1', command: { type: 'leave' } }));
+    rejoined.ws.send(
+      JSON.stringify({ v: PROTOCOL_VERSION, type: 'command', id: 'leave-now-1', command: { type: 'leave' } }),
+    );
     assert.equal((await rejoined.next((m) => m.type === 'ack')).ok, true);
     ok(run(t, 0, { type: 'start' }));
     const dealt = await rejoined.next((m) => m.type === 'snapshot' && m.hand?.id === 1);
@@ -802,19 +1046,30 @@ test('a seated player changes the table theme and only their own hat without cha
   const after = view(table);
   assert.equal(after.room, 'winter-lodge');
   assert.deepEqual(after.hand, before.hand);
-  assert.deepEqual(after.seats.map((s) => s?.stack), before.seats.map((s) => s?.stack));
-  assert.deepEqual(after.seats.slice(0, 2).map((s) => s?.hat), ['none', 'duck']);
+  assert.deepEqual(
+    after.seats.map((s) => s?.stack),
+    before.seats.map((s) => s?.stack),
+  );
+  assert.deepEqual(
+    after.seats.slice(0, 2).map((s) => s?.hat),
+    ['none', 'duck'],
+  );
   assert.equal(after.seats[1]?.avatar, before.seats[1]?.avatar);
   for (const command of [
-    { type: 'set-hat', hat: 'custom' }, { type: 'set-hat', hat: 'santa', userId: table.users[0] },
-    { type: 'set-room', room: 'unknown' }, { type: 'set-room', room: 'moonbase', tableId: 'other' },
+    { type: 'set-hat', hat: 'custom' },
+    { type: 'set-hat', hat: 'santa', userId: table.users[0] },
+    { type: 'set-room', room: 'unknown' },
+    { type: 'set-room', room: 'moonbase', tableId: 'other' },
   ]) {
     const invalid = run(table, 1, command);
     assert.equal(invalid.ok ? 'ok' : invalid.code, 'bad-command');
   }
   const guest = await signIn(h, '1003');
   await request(h, 'POST', `/api/tables/${table.tableId}/join`, guest, { token: table.invite });
-  for (const command of [{ type: 'set-hat', hat: 'wizard' }, { type: 'set-room', room: 'moonbase' }]) {
+  for (const command of [
+    { type: 'set-hat', hat: 'wizard' },
+    { type: 'set-room', room: 'moonbase' },
+  ]) {
     const refused = h.play.command('1003', table.tableId, `spectator-${command.type}`, command);
     assert.equal(refused.ok ? 'ok' : refused.code, 'not-seated');
   }

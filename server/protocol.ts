@@ -6,10 +6,10 @@ export const MAX_CHIPS = 1_000_000_000;
 export const MAX_CORRECTION_REASON = 120;
 
 export const AMOUNT_DISPLAYS = ['chips', 'currency'] as const;
-export type AmountDisplay = typeof AMOUNT_DISPLAYS[number];
+export type AmountDisplay = (typeof AMOUNT_DISPLAYS)[number];
 
 export const CHIP_COLORS = ['white', 'red', 'blue', 'green', 'black'] as const;
-export type ChipColor = typeof CHIP_COLORS[number];
+export type ChipColor = (typeof CHIP_COLORS)[number];
 export type ChipDenominations = Record<ChipColor, number>;
 
 /**
@@ -22,14 +22,12 @@ export function chipDenominations(bigBlind: number): ChipDenominations {
 }
 
 export const AVATAR_HATS = ['none', 'duck', 'wizard', 'santa', 'cowboy'] as const;
-export type AvatarHat = typeof AVATAR_HATS[number];
+export type AvatarHat = (typeof AVATAR_HATS)[number];
 
 export const TABLE_ROOMS = ['after-hours', 'winter-lodge', 'moonbase'] as const;
-export type TableRoom = typeof TABLE_ROOMS[number];
+export type TableRoom = (typeof TABLE_ROOMS)[number];
 
-export type AppearanceCommand =
-  | { type: 'set-room'; room: TableRoom }
-  | { type: 'set-hat'; hat: AvatarHat };
+export type AppearanceCommand = { type: 'set-room'; room: TableRoom } | { type: 'set-hat'; hat: AvatarHat };
 
 export interface User {
   id: string;
@@ -155,7 +153,14 @@ export interface Snapshot {
   displayConfigured: boolean;
   botPosts: boolean;
   settings: Settings;
-  game: { running: boolean; paused: boolean; handNo: number; dealer: number | null; nextHandAt: number | null; revealPending: boolean };
+  game: {
+    running: boolean;
+    paused: boolean;
+    handNo: number;
+    dealer: number | null;
+    nextHandAt: number | null;
+    revealPending: boolean;
+  };
   seats: (SeatView | null)[];
   spectators: User[];
   actions: TableAction[];
@@ -163,7 +168,14 @@ export interface Snapshot {
   entryRequests: EntryRequest[];
   hand: HandView | null;
   /** Private to the recipient. */
-  you: { seat: number; cards: CardName[]; options: Options | null; boughtIn: boolean; spectating: boolean; revealUntil: number | null };
+  you: {
+    seat: number;
+    cards: CardName[];
+    options: Options | null;
+    boughtIn: boolean;
+    spectating: boolean;
+    revealUntil: number | null;
+  };
   last: HandHistory | null;
 }
 
@@ -232,9 +244,7 @@ export interface LedgerView {
   outstanding: { userId: string; name: string; stack: number }[];
 }
 
-export type NotificationRequest =
-  | { id: string; type: 'invite'; token: string }
-  | { id: string; type: 'settlement' };
+export type NotificationRequest = { id: string; type: 'invite'; token: string } | { id: string; type: 'settlement' };
 
 export interface NotificationResult {
   status: 'pending' | 'sent' | 'unconfirmed';

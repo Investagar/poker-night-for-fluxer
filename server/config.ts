@@ -53,15 +53,26 @@ function flag(name: string, value: string | undefined): boolean {
 
 export function parseProxies(value: string): BlockList {
   const list = new BlockList();
-  for (const entry of value.split(',').map((x) => x.trim()).filter(Boolean)) {
+  for (const entry of value
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean)) {
     const [address, prefixText, extra] = entry.split('/');
     const family = isIP(address);
     const max = family === 6 ? 128 : 32;
     const prefix = prefixText === undefined ? max : Number(prefixText);
-    if (!family || extra !== undefined || !Number.isInteger(prefix) || prefix < 0 || prefix > max || prefixText === '') {
+    if (
+      !family ||
+      extra !== undefined ||
+      !Number.isInteger(prefix) ||
+      prefix < 0 ||
+      prefix > max ||
+      prefixText === ''
+    ) {
       throw new ConfigError(`TRUSTED_PROXY_CIDRS contains an invalid address or CIDR: ${entry}`);
     }
-    if (prefix === 0) throw new ConfigError('TRUSTED_PROXY_CIDRS must list the actual proxy addresses, not the entire internet');
+    if (prefix === 0)
+      throw new ConfigError('TRUSTED_PROXY_CIDRS must list the actual proxy addresses, not the entire internet');
     list.addSubnet(address, prefix, family === 6 ? 'ipv6' : 'ipv4');
   }
   return list;
@@ -80,8 +91,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (!value) throw new ConfigError(`${name} is required`);
     return value;
   };
-  const missing = ['PUBLIC_ORIGIN', 'FLUXER_ORIGIN', 'FLUXER_GUILD_ID', 'FLUXER_BOT_TOKEN', 'FLUXER_CLIENT_ID',
-    'FLUXER_CLIENT_SECRET', 'DATABASE_PATH'].filter((name) => !env[name]?.trim());
+  const missing = [
+    'PUBLIC_ORIGIN',
+    'FLUXER_ORIGIN',
+    'FLUXER_GUILD_ID',
+    'FLUXER_BOT_TOKEN',
+    'FLUXER_CLIENT_ID',
+    'FLUXER_CLIENT_SECRET',
+    'DATABASE_PATH',
+  ].filter((name) => !env[name]?.trim());
   if (missing.length) throw new ConfigError(`Missing required settings: ${missing.join(', ')}`);
 
   const allowInsecureLocal = flag('ALLOW_INSECURE_LOCAL', env.ALLOW_INSECURE_LOCAL);
@@ -89,14 +107,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const fluxerOrigin = origin('FLUXER_ORIGIN', required('FLUXER_ORIGIN'));
   const secure = publicOrigin.startsWith('https://');
   if (!secure && (!allowInsecureLocal || !localHost(new URL(publicOrigin).hostname))) {
-    throw new ConfigError('PUBLIC_ORIGIN requires HTTPS (localhost and private LAN IPs can opt out with ALLOW_INSECURE_LOCAL=true)');
+    throw new ConfigError(
+      'PUBLIC_ORIGIN requires HTTPS (localhost and private LAN IPs can opt out with ALLOW_INSECURE_LOCAL=true)',
+    );
   }
-  if (!fluxerOrigin.startsWith('https://') && !allowInsecureLocal) throw new ConfigError('FLUXER_ORIGIN requires HTTPS');
+  if (!fluxerOrigin.startsWith('https://') && !allowInsecureLocal)
+    throw new ConfigError('FLUXER_ORIGIN requires HTTPS');
 
   const guildId = required('FLUXER_GUILD_ID');
   if (!/^\d{1,20}$/.test(guildId)) throw new ConfigError('FLUXER_GUILD_ID must be a numeric community ID');
   const channelId = env.FLUXER_CHANNEL_ID?.trim() || undefined;
-  if (channelId && !/^\d{1,20}$/.test(channelId)) throw new ConfigError('FLUXER_CHANNEL_ID must be a numeric channel ID');
+  if (channelId && !/^\d{1,20}$/.test(channelId))
+    throw new ConfigError('FLUXER_CHANNEL_ID must be a numeric channel ID');
   const botCommands = flag('FLUXER_BOT_COMMANDS', env.FLUXER_BOT_COMMANDS);
   const clientId = required('FLUXER_CLIENT_ID');
   if (!/^\d{1,20}$/.test(clientId)) throw new ConfigError('FLUXER_CLIENT_ID must be a numeric application ID');

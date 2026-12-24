@@ -1,4 +1,15 @@
-import { chmodSync, closeSync, copyFileSync, fsyncSync, linkSync, lstatSync, mkdtempSync, openSync, rmSync } from 'node:fs';
+import {
+  chmodSync,
+  closeSync,
+  copyFileSync,
+  fsyncSync,
+  linkSync,
+  lstatSync,
+  mkdtempSync,
+  openSync,
+  realpathSync,
+  rmSync,
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { SCHEMA_VERSION, scalar } from './db.ts';
@@ -11,7 +22,12 @@ function verify(path: string): void {
   const schema = scalar(db, 'PRAGMA user_version');
   if (schema < 1 || schema > SCHEMA_VERSION) throw new Error('Unsupported Pokerbot database schema.');
   // Reject unrelated SQLite files even when their user_version happens to match.
-  if (scalar(db, "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('users', 'tables', 'seats', 'sessions', 'invites')") !== 5) {
+  if (
+    scalar(
+      db,
+      "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('users', 'tables', 'seats', 'sessions', 'invites')",
+    ) !== 5
+  ) {
     throw new Error('This is not a Pokerbot database.');
   }
   const check = db.prepare('PRAGMA integrity_check').all();
@@ -23,7 +39,11 @@ function verify(path: string): void {
 function sync(path: string): void {
   // Windows denies fsync on a read-only handle (EPERM); a read-write handle works and changes nothing.
   const fd = openSync(path, process.platform === 'win32' ? 'r+' : 'r');
-  try { fsyncSync(fd); } finally { closeSync(fd); }
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Publish a verified, private, single-file image without ever overwriting an existing file. */
@@ -55,10 +75,11 @@ export function backupDatabase(source: string, destination: string): void {
 
 /** Offline only. The service must not be running at the destination path. */
 export function restoreDatabase(backup: string, destination: string): void {
-  if (SIDECARS.some((suffix) => exists(backup + suffix))) {
+  const source = realpathSync(backup);
+  if (SIDECARS.some((suffix) => exists(backup + suffix) || (source !== backup && exists(source + suffix)))) {
     throw new Error('Restore from a standalone backup, not a database with sidecars.');
   }
-  publish(destination, (tmp) => copyFileSync(backup, tmp));
+  publish(destination, (tmp) => copyFileSync(source, tmp));
 }
 
 if (import.meta.main) {
