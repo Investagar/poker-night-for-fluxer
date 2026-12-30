@@ -2,7 +2,10 @@ services:
   pokerbot:
     build:
       context: .
+      pull: ${POKERBOT_FRESH_BUILD:-false}
+      no_cache: ${POKERBOT_FRESH_BUILD:-false}
       labels:
+        org.opencontainers.image.source: "${POKERBOT_SOURCE:-local}"
         org.opencontainers.image.revision: "${POKERBOT_REVISION:-local}"
     init: true
     restart: unless-stopped
@@ -17,7 +20,7 @@ services:
     tmpfs:
       - /tmp:size=16m,mode=1777
     cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
+    security_opt: ["no-new-privileges:true"]
     stop_grace_period: 30s
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r => { if (!r.ok) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
