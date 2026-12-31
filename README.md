@@ -99,7 +99,7 @@ For local UI development, set `PUBLIC_ORIGIN=http://localhost:5173` and `ALLOW_I
 
 Automated tests never use `.env` or live Fluxer credentials. The fake service in `test/fake-fluxer.ts` covers discovery, OAuth, community membership and channel/message REST. Browser tests use `playwright-core` against the built app with isolated profiles; set `CHROMIUM_PATH` to an installed Chromium-compatible browser. The settlement scenario uses two mobile-width profiles and keyboard actions. `e2e/proxy.test.ts` needs `openssl` on `PATH`: it terminates TLS in front of the built app to check the secure session cookie, `no-store` headers, origin rejection and a WSS socket across the heartbeat interval. The unit/integration run includes an online SQLite backup restored into a separate app. The running app has no fake provider or demo login.
 
-The **Release checks** workflow runs the build, unit/integration tests, and Chromium suite on each push to `main` and on the exact pull request commit. It also runs the Linux container smoke and scans that same runtime image with Trivy. Any CRITICAL finding or detection of CVE-2026-111497 blocks release. On trusted pushes to `main` or a `v*` release tag, a separate job publishes that exact tested image to GHCR under a full commit SHA tag and records the immutable digest in the run summary; pull request runs are validation-only and never publish. No live Fluxer access is required.
+The **Release checks** workflow runs the build, unit/integration tests, and Chromium suite on each push to `main` and on the exact pull request commit. It also runs the Linux container smoke and scans that same runtime image with Trivy. Any CRITICAL finding or detection of CVE-2026-111497 blocks release. A separate job publishes the tested image on trusted pushes and weekly rebuilds. Pull requests and manual runs only validate; they never publish. No live Fluxer access is required.
 
 ### Contributing
 
@@ -136,9 +136,9 @@ Use the [operator guide](docs/operator.md#set-up-fluxer-and-the-host) to start a
 
 ### Deploy by digest
 
-Every trusted push to `main` or a `v*` release tag publishes the image that passed the smoke test and Trivy scan to GHCR. CI records the immutable digest of that push in the workflow run summary (the `Publish tested image to GHCR` job). Deploy **by digest**, not by tag: a digest pins the exact bytes that were tested and scanned, and a digest can never be re-pointed.
+Trusted pushes to `main` or a `v*` release tag publish the tested image to GHCR as `sha-<full commit SHA>`. Every Monday at 06:11 UTC, CI pulls the pinned base and rebuilds without cached layers. It runs the same checks and publishes `rebuild-<run ID>-<attempt>` without replacing the commit tag. CI records the immutable digest in the workflow run summary (the `Publish tested image to GHCR` job). Deploy **by digest**, not by tag: a digest pins the exact bytes that were tested and scanned, and a digest can never be re-pointed.
 
-Pushes to `main` also publish the same tested image as `:main`. Automated updaters can read its `org.opencontainers.image.revision` label and verify that `sha-<full commit SHA>` resolves to the same digest before pinning it. Pushes of `v*` tags leave `:main` unchanged.
+Only builds of the current `main` head update `:latest` and `:main`. Automated updaters can check the `org.opencontainers.image.source` and `org.opencontainers.image.revision` labels and verify that both aliases resolve to the same digest before pinning it. A weekly rebuild can have a different digest from the original commit tag. Pushes of `v*` tags leave both aliases unchanged.
 
 GHCR creates the package as private on the first successful push. To enable anonymous pulls, open the repository's **Packages** page, select `poker-night-for-fluxer`, then choose **Package settings → Change visibility → Public**.
 
